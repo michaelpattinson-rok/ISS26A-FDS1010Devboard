@@ -1,4 +1,4 @@
-"""Validate the checked-in handbook, manufacturing files, binary checksums and local links."""
+"""Check the released files and their links."""
 import csv
 import hashlib
 import json
@@ -11,11 +11,14 @@ root = Path(__file__).resolve().parents[1]
 
 
 def sha256(path):
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
-for manifest in (root / "RELEASE-SHA256SUMS.txt", root / "Firmware/Images/SHA256SUMS.txt",
+for manifest in (root / "Manufacturing/Release SHA256SUMS.txt", root / "Firmware/Images/SHA256SUMS.txt",
                  root / "Software/Signal Bench/SHA256SUMS.txt"):
     for line in manifest.read_text().splitlines():
         digest, name = line.split("  ", 1)
@@ -33,9 +36,13 @@ with (manufacturing / "UPLOAD TO DIGIKEY.txt").open(newline="") as stream:
     upload = {row["DigiKey Part Number"]: int(row["Quantity"]) for row in csv.DictReader(stream, delimiter="\t")}
 assert basket == upload and len(basket) == 22 and sum(basket.values()) == 65
 
-pcb = root / "CAD/FDS1010_Budget_E.kicad_pcb"
+pcb = root / "Devboard Rev E PCB/FDS1010_Budget_E.kicad_pcb"
 models = re.findall(r'\(model "\$\{KIPRJMOD\}/([^"]+)"', pcb.read_text())
 assert len(models) == 27 and all((pcb.parent / model).is_file() for model in models)
+
+with zipfile.ZipFile(root / "Mechanical Enclosure/Devboard Enclosure V4 Simple.3mf") as archive:
+    assert archive.testzip() is None
+    assert {"3D/3dmodel.model", "Metadata/project_settings.config"} <= set(archive.namelist())
 
 for catalog in (root / "Software/Signal Bench/Signal Bench/Assets.xcassets").rglob("Contents.json"):
     for item in json.loads(catalog.read_text()).get("images", []):
@@ -52,4 +59,4 @@ for document in root.rglob("*.md"):
         target = (document.parent / urllib.parse.unquote(parsed.path)).resolve()
         assert target.is_relative_to(root) and target.exists(), (document.relative_to(root), raw)
 
-print("PASS: release hashes, Gerbers, DigiKey basket, all 27 PCB models, app images and local Markdown links")
+print("PASS: release hashes, Gerbers, parts basket, PCB models, enclosure, app images and links")

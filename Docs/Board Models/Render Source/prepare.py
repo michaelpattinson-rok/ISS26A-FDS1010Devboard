@@ -4,7 +4,7 @@ import re,json,math,hashlib,sys
 if len(sys.argv) != 3:
     raise SystemExit("Usage: prepare.py REPOSITORY OUTPUT")
 REV, HERE = (Path(value).resolve() for value in sys.argv[1:])
-im=Image.open(REV/'Mechanical/Renders/01 Rev E Bare Top.png').convert('RGB')
+im=Image.open(REV/'Docs/Board Models/Renders/01 Rev E Bare Top.png').convert('RGB')
 im.crop((397,294,1785,1274)).save(HERE/'pcb_top_texture.png')
 def parse(text):
  stack=[];result=None
@@ -17,9 +17,9 @@ def parse(text):
   else:stack[-1].append(json.loads(t) if t.startswith('"') else t)
  return result
 def child(n,k):return next((i for i in n if isinstance(i,list) and i and i[0]==k),None)
-circuit=json.loads((REV/'CAD/Circuit.json').read_text())
+circuit=json.loads((REV/'Devboard Rev E PCB/Circuit.json').read_text())
 parts={p['ref']:p for p in circuit['parts']}
-for fp in parse((REV/'CAD/FDS1010_Budget_E.kicad_pcb').read_text()):
+for fp in parse((REV/'Devboard Rev E PCB/FDS1010_Budget_E.kicad_pcb').read_text()):
  if not isinstance(fp,list) or not fp or fp[0]!='footprint':continue
  ref=next((n[2] for n in fp if isinstance(n,list) and n[:2]==['property','Reference']),None)
  if ref not in parts:continue
@@ -35,7 +35,7 @@ bands={'10k':['brown','black','black','red','brown'],'1M':['brown','black','blac
 for p in parts.values():
  if p['value'] in bands:p['bands']=bands[p['value']]
 assert len(parts)==27 and sum(len(p['pads']) for p in parts.values())==71
-(HERE/'model_config.json').write_text(json.dumps({'parts':parts,'order':order,'sources':{'pcb':str(REV/'CAD/FDS1010_Budget_E.kicad_pcb'),'circuit':str(REV/'CAD/Circuit.json')},'notes':['Full bodies and leads added solely for assembly documentation.','Pad positions, native outer sizes, shapes, rotations and drill diameters parsed from unchanged native PCB.','Circuit.json body fields are conservative CAD envelopes retained as source evidence. Physical documentation body selections come from component_geometry.json.','Blue resistor bodies and nominal five band codes are illustrations. Manufacturer lot coatings and band spacing may differ.','IC label is illustrative. Align notch and pin 1, not printed text.','Native artwork used as board texture. Green soldermask color is illustrative.']},indent=2))
+(HERE/'model_config.json').write_text(json.dumps({'parts':parts,'order':order,'sources':{'pcb':str(REV/'Devboard Rev E PCB/FDS1010_Budget_E.kicad_pcb'),'circuit':str(REV/'Devboard Rev E PCB/Circuit.json')},'notes':['Full bodies and leads added solely for assembly documentation.','Pad positions, native outer sizes, shapes, rotations and drill diameters parsed from unchanged native PCB.','Circuit.json body fields are conservative CAD envelopes retained as source evidence. Physical documentation body selections come from component_geometry.json.','Blue resistor bodies and nominal five band codes are illustrations. Manufacturer lot coatings and band spacing may differ.','IC label is illustrative. Align notch and pin 1, not printed text.','Native artwork used as board texture. Green soldermask color is illustrative.']},indent=2))
 
 config=json.loads((HERE/'model_config.json').read_text())
 config['source_sha256']={k:hashlib.sha256(Path(v).read_bytes()).hexdigest() for k,v in config['sources'].items()}

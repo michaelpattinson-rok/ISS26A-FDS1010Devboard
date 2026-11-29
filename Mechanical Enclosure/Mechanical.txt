@@ -1,0 +1,7 @@
+Devboard Enclosure V4 Simple
+
+Open the 3MF in Bambu Studio. It has plates for the boxes, small parts and Uno dock, and fit tests. The saved setup uses an H2D with a 0.4 mm nozzle and Bambu PLA-CF at 0.24 mm Standard. Print the Fit Tests first and check your board, detector, foil and tape before printing the full set.
+
+Seat the Devboard on its four posts and secure it with the sliding keepers and flush pins. With the inner lid off, slide the FDS1010 into its rails with the active face down. Insert the key from the long edge opposite the wired side until the grip seats. Route the leads toward J1 and snap the lid onto the cassette. Put the desiccant in the pocket behind the lattice before closing. The external dock takes the bare Uno R4 Minima on four posts after removing the clear carrier.
+
+Wrap the bottom and walls of the inner cassette and overlap the lid foil at the rim. Use conductive tape or a foil bridge to join the seams and keep foil away from the board and detector leads. With power disconnected, bond the foil at J2.1 GND and check continuity across faces. Lift the bond to check isolation from SUM, VMID, 3.3 V and the USB shell, then reconnect it. Use opaque tape at the inner and outer cable exits to block light and keep a relaxed bend in the harness.

@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out=${1:-"$root/.build/renders"}
 blender=${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}
-source="$root/Mechanical/Render Source"
+source="$root/Docs/Board Models/Render Source"
 mkdir -p "$out/tmp" "$out/cache" "$out/user"
 out=$(cd "$out" && pwd)
 export TMPDIR="$out/tmp/" XDG_CACHE_HOME="$out/cache" BLENDER_USER_RESOURCES="$out/user"
