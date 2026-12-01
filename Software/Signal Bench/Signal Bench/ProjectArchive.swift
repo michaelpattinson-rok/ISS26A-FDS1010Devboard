@@ -221,7 +221,7 @@ nonisolated enum ProjectArchive {
                 String(bytes: bytes.prefix(nameLength), encoding: .utf8)
             }
             guard let name = string else { throw unsupported }
-            if name == "." || name == ".." || name == ".DS_Store" || name == ".writer-lock" ||
+            if (components.isEmpty && name == CleaningMCPGrant.directory) || name == "." || name == ".." || name == ".DS_Store" || name == ".writer-lock" ||
                 [".pending-", ".export-", ".partial-", ".project-export-"].contains(where: name.hasPrefix) { continue }
             guard !name.contains("\\"), !name.contains(":"),
                   name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { throw unsupported }

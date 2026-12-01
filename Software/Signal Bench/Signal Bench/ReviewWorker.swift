@@ -169,7 +169,8 @@ nonisolated extension ReviewRequest.Operation {
         case .metadata: return ["run"]
         case .flags: return ["run", "offset", "limit"]
         case .quality: return ["run", "range", "offset", "limit"]
-        case .waveform, .waveform_overview, .waveform_image: return required
+        case .waveform, .waveform_overview: return required
+        case .waveform_image: return required + ["settings"]
         case .device_candidates, .averaging_replay: return required + ["offset", "limit"]
         case .preview, .pulse_decisions: return ["run", "range", "settings", "offset", "limit"]
         case .compare: return required + ["range", "offset", "limit"]
@@ -559,6 +560,27 @@ nonisolated struct ReviewWorker {
             case .waveform_image, .waveform_overview:
                 let evidence = try AIWaveformEvidence.make(reader, range: range, selection: selection)
                 if request.operation == .waveform_image {
+                    if let settings = request.settings {
+                        var config = try StudioRangeReview.config(reader, selection: selection, settings: settings.resolved(reader.run))
+                        config.contextLimit = request.visibleSelection
+                        var processed = [AIWaveformEvidence.ProcessedBin](repeating: .init(), count: evidence.bins.count)
+                        let result = try StudioRangeReview.analyze(reader, config: config, includePulses: false, includeRawSpectra: false,
+                            source: { _ in try checkpoint() }, processedSample: { segment, index, value, _, _ in
+                                guard segment == range.segment, (range.first..<range.end).contains(index), let value else { return }
+                                processed[Int((index - range.first) / evidence.readingsPerBin)].add(value)
+                            })
+                        try output("waveform_image", evidence.png(processed: processed))
+                        struct Comparison: Encodable {
+                            let original: AIWaveformEvidence.ImageSummary
+                            let processedMinimum: Double?
+                            let processedMaximum: Double?
+                            let excluded: UInt64
+                            let settling: UInt64
+                        }
+                        return Comparison(original: evidence.imageSummary, processedMinimum: processed.compactMap(\.low).min(),
+                                          processedMaximum: processed.compactMap(\.high).max(),
+                                          excluded: result.quality.excluded, settling: result.quality.settling)
+                    }
                     try output("waveform_image", evidence.png())
                     return evidence.imageSummary
                 }

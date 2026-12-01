@@ -60,7 +60,13 @@ RunPlayback
 RunBatchArchive
 MainsHumTest
 PicoCardImport
+UnoCardImport
+UnoHeadlessStatus
 UnoSignalHealth
 UnoCandidates
 UnoCandidateAnalysis
 UnoAveragingReplay
+ProjectCleaning
+CleaningMCPGrant
+CleaningMCP
+CleaningEvidence

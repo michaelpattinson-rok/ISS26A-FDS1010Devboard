@@ -110,7 +110,7 @@ import Foundation
         do { _ = try await worker.value; throw CocoaError(.fileWriteUnknown) }
         catch is CancellationError {}
         let folderEntries = try FileManager.default.contentsOfDirectory(atPath: store.folder.path)
-        try CurveChecks.require(!folderEntries.contains { $0.hasPrefix(".pico-import-") }, "Cancellation cleans staging")
+        try CurveChecks.require(!folderEntries.contains { $0.hasPrefix(".card-import-") }, "Cancellation cleans staging")
 
         let denied = try StreamProjectStore.create(named: "Unavailable runs folder", in: folder)
         try Data([1]).write(to: denied.folder.appendingPathComponent("runs"))

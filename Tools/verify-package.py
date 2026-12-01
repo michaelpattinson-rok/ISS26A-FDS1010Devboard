@@ -36,11 +36,16 @@ with (manufacturing / "UPLOAD TO DIGIKEY.txt").open(newline="") as stream:
     upload = {row["DigiKey Part Number"]: int(row["Quantity"]) for row in csv.DictReader(stream, delimiter="\t")}
 assert basket == upload and len(basket) == 22 and sum(basket.values()) == 65
 
-pcb = root / "Devboard Rev E PCB/FDS1010_Budget_E.kicad_pcb"
+pcb_roots = [root / name for name in ("Devboard E PCB", "Devboard Rev E PCB") if (root / name).is_dir()]
+assert len(pcb_roots) == 1, "Expected one Rev E PCB project folder"
+pcb = pcb_roots[0] / "FDS1010_Budget_E.kicad_pcb"
 models = re.findall(r'\(model "\$\{KIPRJMOD\}/([^"]+)"', pcb.read_text())
 assert len(models) == 27 and all((pcb.parent / model).is_file() for model in models)
 
-with zipfile.ZipFile(root / "Mechanical Enclosure/Devboard Enclosure V4 Simple.3mf") as archive:
+print_projects = [root / path for path in ("Devboard Enclosure Final.3mf", "Mechanical Enclosure/Devboard Enclosure Final.3mf")
+                  if (root / path).is_file()]
+assert len(print_projects) == 1, "Expected one current Devboard enclosure print project"
+with zipfile.ZipFile(print_projects[0]) as archive:
     assert archive.testzip() is None
     assert {"3D/3dmodel.model", "Metadata/project_settings.config"} <= set(archive.namelist())
 

@@ -254,7 +254,7 @@ struct LocalAISettingsView: View {
                             Button("Test and Enable") { settings.testImages() }.disabled(settings.checking)
                         }
                     }
-                    Text(settings.allowImages ? "An approved review may send one waveform image to this model." :
+                    Text(settings.allowImages ? "An approved review may send up to four waveform images to this model." :
                         settings.visionModels.contains(settings.model) ?
                         "Test this model with a synthetic image before sending waveform images." :
                         "Vision support is unlisted. Test this model to enable images.")

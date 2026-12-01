@@ -5,8 +5,9 @@ d41860e0c2ef743e4ba95c3fcf63c1c62f6ba7fe81a4c1da23f84bba6e70ace3  ../Devboard Re
 2305c14a7353095d97f4928ef338d1228859074f3514a62d8dde3011544bb347  FDS1010-Rev-E1-Budget-JLCPCB.zip
 b3415ecd5b3e2dab1f143b9d4a6d28420bfc640fd4102a6fa5f37957aeea0280  ../Docs/Board Models/Rev E.1 Bare Board.step
 c7103ed06eeef14d2a815406cdca3e298f747f97e68d9c8dd2b53bc3ee8de942  ../ISS-Team-A-Final.png
-a2c7577fd76a6ae8b7f0df58beac4a7b8407412e845d159c82b6e327bf26a7f4  ../Arduino UNO R4 Minima to Rev E.1 Wiring.png
+6770606e67b898383bfb52a74808995a66ef37a91dff3bf30a257e1feeca7640  ../Arduino UNO R4 Minima Devboard and microSD Wiring.png
 10006e71fb0f29a4fd8002e84d535a418d5108c50722ac00d189bb6f075c92bd  ../Pico W to Devboard E.1 Wiring.png
 bd6a6f5c3c6bb77785b50c2bbc28b86aadeb3995417b109a8bb0763a6f578bfc  ../Pico W microSD Wiring.png
-c222014eacfde9806b6cce776511ea2b9c91d21d5ab4bbad8536551ec53e2af6  ../Mechanical Enclosure/Devboard Enclosure V4 Simple.3mf
-376342afe72fa2ad7f898ce54f3afb26bec394f6959ef3bfd935eac72ad2ad1b  ../Pico W and UNO R4 Minima to Rev E.1 Wiring.png
+4191179a3e8c420e6baa38140d0bf8ecf60082be84a42701c75313e44482ef26  ../Mechanical Enclosure/Devboard Enclosure Final.3mf
+0287da8bd9ab30c327c61076783d02bfd30354fcabea9da50ce933e5df7a628c  ../Mechanical Enclosure/Enclosure Archive.zip
+588596c6dacb4145002bddf1d981bdac39e7839fb285a263f5825558e97189a1  ../Arduino UNO R4 Minima Devboard and microSD Wiring.svg

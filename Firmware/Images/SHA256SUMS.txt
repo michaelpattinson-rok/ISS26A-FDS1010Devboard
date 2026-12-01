@@ -2,3 +2,15 @@
 6f0ace4927c9e70dc0f01eaa844bd48394325fc9ea2e580fe78ad4aa4bbb8108  Signal Bench Pico W 1.10.uf2
 32bbab25a67e49761e3532b7e67a3e2b442e9f59914569949abf02eb2c1f5c39  Signal Bench Pico W 1.11 microSD.uf2
 84f34717fb5483f65408f3c3fc4834995673005a80d475547e439ca75d3da9b8  Signal Bench UNO R4 Minima 1.3.bin
+a02de8eac914ad3d3d051c9d56d68b2d13092877e0ae450f387d1b30e1da4833  Signal Bench UNO R4 Minima 1.4.bin
+f837064c13bfa358653565a553d510c4b302a54b9b4c9e48086bef1ef756791e  Signal Bench UNO R4 Minima 1.4.1.bin
+865a4afab0c85eb5fe02bbc4d6a41bb76ae1152c6e056274e6eb6a2157ba2b9a  Signal Bench UNO R4 Minima 1.5.bin
+d74156a302795fb7eef499a3152ce59ee869fbbd1ec1e5923966907cdc04c769  Signal Bench UNO R4 Minima 1.5.1.bin
+7c2e890f319fcdf8c2183b0adfc0ef73bb1fbd3bcc51c13ed538eec540c112d3  Signal Bench UNO R4 Minima 1.5.2.bin
+8ee826668db9dd61b142ac74b25047054406558795244b1e92184ce40a9f7b3c  Signal Bench UNO R4 Minima 1.5.3.bin
+341dc54ce04851f1d1d44d8f82b97a4fe5e78db32589a82e3775a7e23f4242b0  Signal Bench UNO R4 Minima 1.6.0.bin
+4ac911732080b4681dbf89a4dd080f9f1c25f9f88d6855c3274f5c4cb50c4b19  Signal Bench UNO R4 Minima 1.6.1.bin
+11a21d9163ef4a9ebe3ebc3d3dea7bdb39019422db86a42db591124b2f79ba82  Signal Bench UNO R4 Minima 1.6.2.bin
+f3f56636e0164fdabdb62042cbeb2130aadb627e493bc7c981650a539befafa0  Signal Bench UNO R4 Minima 1.6.3.bin
+b44a857cca8a48b92a1cc7db50a494b900be5617cf16155befe7c75c38b3d407  Signal Bench UNO R4 Minima 1.6.4.bin
+8afd6806f83d339e07a2df989c6c4795511c2a7541ca63feed4ce2c0510ae71f  Signal Bench UNO R4 Minima 1.6.5.bin

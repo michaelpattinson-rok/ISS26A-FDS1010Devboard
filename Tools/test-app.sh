@@ -3,6 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 mode=${1:-uno}
 output=${2:-"$root/.build/app-tests"}
+history=${3:-}
 tests="$root/Software/Tests"
 source="$root/Software/Signal Bench/Signal Bench"
 estimator="$root/Firmware/Pico"
@@ -10,16 +11,19 @@ developer=$(xcode-select -p)
 compiler="$developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 case "$mode" in
+  studio) suite=""; flag=STUDIO_RANGE_CHECKS ;;
+  cleaning) suite="$tests/CleaningChecks.swift"; flag=UNO_CHECKS ;;
   uno) suite="$tests/UnoChecks.swift"; flag=UNO_CHECKS ;;
   prerun) suite="$tests/PrerunChecks.swift"; flag=UNO_CHECKS ;;
   curve) suite=""; flag=CURVE_TESTING ;;
   project-zip) suite="$tests/ProjectArchiveChecks.swift"; flag=UNO_CHECKS ;;
   playback) suite="$tests/RunPlaybackChecks.swift"; flag=UNO_CHECKS ;;
+  uno-card) suite="$tests/UnoCardChecks.swift"; flag=UNO_CHECKS ;;
   pico-card) suite="$tests/PicoCardChecks.swift"; flag=UNO_CHECKS ;;
   mains-hum) suite="$tests/MainsHumChecks.swift"; flag=UNO_CHECKS ;;
   run-zip) suite="$tests/RunBatchArchiveChecks.swift"; flag=UNO_CHECKS ;;
 
-  *) printf '%s\n' 'Use uno, prerun, curve, project-zip, playback, run-zip, mains-hum or pico-card.' >&2; exit 2 ;;
+  *) printf '%s\n' 'Use studio, cleaning, uno, prerun, curve, project-zip, playback, run-zip, mains-hum, pico-card or uno-card.' >&2; exit 2 ;;
 esac
 mkdir -p "$output/tmp"
 directory=$(mktemp -d "$output/run.XXXXXXXX")
@@ -36,4 +40,8 @@ done < "$tests/Sources.txt"
     -D "$flag" -disable-sandbox -parse-as-library -swift-version 5 -target arm64-apple-macosx27.0 \
     -sdk "$sdk" -module-cache-path "$directory/modules" -Xcc "-I$estimator" \
     -import-objc-header "$source/SignalBench-Bridging-Header.h" "$@" "$directory/core.o" -o "$directory/validation"
-"$directory/validation" "$directory"
+if [ "$mode" = studio ] && [ -n "$history" ]; then
+    "$directory/validation" "$directory" "$history" "$output/studio-report.json"
+else
+    "$directory/validation" "$directory"
+fi

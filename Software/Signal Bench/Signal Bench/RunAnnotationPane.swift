@@ -165,7 +165,7 @@ struct RunAnnotationPane: View {
         let reader = reader, id = revision?.id
         bench.perform("Saving annotations") {
             try RunAnnotations.save(next, reader: reader, replacing: id)
-        } completion: { value in didSave(value); dismiss() }
+        } completion: { value in bench.exclusionsDidChange(for: reader); didSave(value); dismiss() }
     }
 
     private func undo() {
@@ -173,6 +173,6 @@ struct RunAnnotationPane: View {
         let reader = reader
         bench.perform("Restoring previous annotations") {
             try RunAnnotations.undo(reader, revision: id)
-        } completion: { value in didSave(value); dismiss() }
+        } completion: { value in bench.exclusionsDidChange(for: reader); didSave(value); dismiss() }
     }
 }

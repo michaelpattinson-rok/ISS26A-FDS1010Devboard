@@ -260,7 +260,7 @@ struct RunWorkspaceView: View {
             }
             ForEach(historical) { item in
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(item.analyzer == "signalbench.studio-range" ? "Range Review" :
+                    Text(ProjectCleaning.isResult(item) ? "Cleaned Revision" : item.analyzer == "signalbench.studio-range" ? "Range Review" :
                          item.pulseSummary == nil ? "Waveform Analysis" : "Pulse Analysis").fontWeight(.medium)
                     Text(item.created.formatted() + " · " + item.selection.lower.formatted() + " to " + item.selection.upper.formatted() + " s")
                         .font(.caption).foregroundStyle(.secondary)

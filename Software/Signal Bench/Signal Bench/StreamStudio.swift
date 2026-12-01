@@ -946,9 +946,9 @@ nonisolated enum StreamExporter {
                       "- timing.csv records the original device reading offset and received readings skipped per segment.",
                       "- Sample indices are relative to the saved segment. Add the offset for the original device reading index.", ""]
         }
-        if let card = run.picoCardOrigin {
+        if let card = run.cardOrigin {
             let start = card.approximateStart.map { $0.ISO8601Format() } ?? "Unknown"
-            lines += ["## Pico Card", "", "- Pico ID: \(card.device)", "- Firmware: \(card.firmware)",
+            lines += ["## MicroSD recording", "", "- Device ID: \(card.device)", "- Firmware: \(card.firmware)",
                       "- Card digest: \(card.digest)", "- Declared input: \(card.input.rawValue)",
                       "- Approximate start: \(start)", ""]
         }

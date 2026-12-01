@@ -9,8 +9,8 @@ nonisolated struct RecordingEstimate: Sendable {
     let requiredBytes: Int64
     let availableBytes: Int64?
 
-    init?(rate: Int, averaging: ADCAveraging?, seconds: Double, gpio: Bool, location: URL?, board: AcquisitionBoard = .picoW) {
-        guard StreamWire.customRates.contains(rate), (0...StreamWire.maxDuration).contains(seconds) else { return nil }
+    init?(rate: Int, averaging: ADCAveraging?, seconds: Double, gpio: Bool, location: URL?, board: AcquisitionBoard = .picoW, unoCard: Bool = false) {
+        guard StreamWire.customRates.contains(rate), (0...(unoCard ? StreamWire.maxStoredDuration : StreamWire.maxDuration)).contains(seconds) else { return nil }
         let configured = board.rate(rate)
         let n = Int64(averaging?.count ?? 1)
         let bytes = Int64(PicoAverage.stride(averaging, board: board))
@@ -49,7 +49,8 @@ nonisolated struct RecordingEstimate: Sendable {
         var available: Int64?
         for phase in [seconds] + [additionalSeconds].compactMap({ $0 }) {
             guard let estimate = Self(rate: settings.nominalRate, averaging: settings.picoAveraging, seconds: phase,
-                                      gpio: settings.mode == .manual, location: folder, board: settings.board),
+                                      gpio: settings.mode == .manual, location: folder, board: settings.board,
+                                      unoCard: settings.unoCardRecording == true),
                   let free = estimate.availableBytes else {
                 throw StreamFailure.storage("Free space on the Project volume is unavailable.")
             }

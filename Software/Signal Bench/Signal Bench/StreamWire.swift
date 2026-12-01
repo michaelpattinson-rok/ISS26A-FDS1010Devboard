@@ -82,10 +82,13 @@ nonisolated enum StreamWire {
         // Include per-frame timing metadata, filesystem overhead and room for Stop.
         return Int64(((seconds + stopReserveSeconds) * max(Double(rate), configuredRate(for: rate)) * 2.10).rounded(.up)) + 16 * 1024 * 1024
     }
-    static let maxSampleBoundary: UInt64 = 3_605_000_000
+    static let maxUSBSampleBoundary: UInt64 = 3_605_000_000
+    static let maxCardSampleBoundary: UInt64 = 8_640_000_000
+    static let maxStoredDuration = 86_400.0
+    static let maxSampleBoundary = maxCardSampleBoundary
     // The host can discard up to 30 seconds before starting the saved timeline.
     static let startupReadingReserve: UInt64 = 15_012_288
-    static let maxWireSampleBoundary = maxSampleBoundary + startupReadingReserve
+    static let maxWireSampleBoundary = maxUSBSampleBoundary + startupReadingReserve
     static let maxDeviceTimeUS = UInt64(Int64.max)
     static let protectedPinMask: UInt32 = 0x007f7fff
 
@@ -149,7 +152,10 @@ nonisolated struct StreamParser {
     private let candidates: Bool
     private let board: AcquisitionBoard
 
-    init(allowsPacked: Bool = false, averaging: ADCAveraging? = nil, timing: Bool = false, board: AcquisitionBoard = .picoW, health: Bool = false, candidates: Bool = false) {
+    private let sampleBoundary: UInt64
+
+    init(allowsPacked: Bool = false, averaging: ADCAveraging? = nil, timing: Bool = false, board: AcquisitionBoard = .picoW, health: Bool = false, candidates: Bool = false, sampleBoundary: UInt64 = StreamWire.maxWireSampleBoundary) {
+        self.sampleBoundary = sampleBoundary
         self.board = board
         self.allowsPacked = allowsPacked
         self.averaging = averaging
@@ -211,6 +217,10 @@ nonisolated struct StreamParser {
                     break
                 }
                 let line = String(decoding: pending[offset..<lineEnd], as: UTF8.self)
+                if board == .unoR4 && line.hasPrefix("SB1 HEADLESS ") {
+                    offset = lineEnd + 1
+                    continue
+                }
                 guard line.hasPrefix("SB1 ERROR ") else { throw StreamFailure.protocolError("Unexpected response before streaming.") }
                 throw StreamFailure.protocolError(line.trimmingCharacters(in: .whitespacesAndNewlines))
             }
@@ -270,7 +280,7 @@ nonisolated struct StreamParser {
             }
             let rawIndex = field(UInt64.self, 32)
             let factor = UInt64(averaging?.count ?? 1)
-            guard kind == .health || kind == .candidates || (rawIndex <= StreamWire.maxWireSampleBoundary && rawIndex.isMultiple(of: factor)) else {
+            guard kind == .health || kind == .candidates || (rawIndex <= sampleBoundary && rawIndex.isMultiple(of: factor)) else {
                 throw StreamFailure.protocolError("The source conversion boundary is invalid.")
             }
             if kind == .samples && board == .unoR4 && averaging == nil && !packedUno {
@@ -337,7 +347,10 @@ nonisolated struct StreamAccounting {
         healthStride == 0 ? 0 : nextIndex * factor / (healthStride * UnoSignalHealth.block)
     }
 
-    init(stream: UInt64, channel: Int, rate: Int, averaging: ADCAveraging? = nil, board: AcquisitionBoard = .picoW, health: Bool = false, candidates: Bool = false) {
+    private let sampleBoundary: UInt64
+
+    init(stream: UInt64, channel: Int, rate: Int, averaging: ADCAveraging? = nil, board: AcquisitionBoard = .picoW, health: Bool = false, candidates: Bool = false, sampleBoundary: UInt64 = StreamWire.maxWireSampleBoundary) {
+        self.sampleBoundary = sampleBoundary
         self.candidateEnabled = candidates && board == .unoR4
         self.healthEnabled = health && board == .unoR4
         self.board = board
@@ -411,7 +424,8 @@ nonisolated struct StreamAccounting {
         case .samples:
             guard boot != nil, (1...UInt32(StreamWire.maxSamples)).contains(frame.count),
                   frame.index >= nextIndex, frame.timeUS >= lastDataTimeUS,
-                  frame.index <= StreamWire.maxWireSampleBoundary / factor - UInt64(frame.count),
+                  UInt64(frame.count) <= sampleBoundary / factor,
+                  frame.index <= sampleBoundary / factor - UInt64(frame.count),
                   frame.flags == (averaging == nil ? 0 : PicoAverage.flag(board)), frame.auxiliary == 0,
                   averaging.map({ _ in frame.groups?.count == Int(frame.count) }) ?? true else {
                 throw StreamFailure.protocolError("Sample ranges, timing or acquisition flags did not reconcile.")
@@ -433,12 +447,12 @@ nonisolated struct StreamAccounting {
             let outputs = StreamWire.read(UInt32.self, frame.payload, at: 8)
             let lease = StreamWire.read(UInt32.self, frame.payload, at: 12)
             guard let startTimeUS, frame.timeUS >= startTimeUS, frame.auxiliary == 0, frame.flags == 0,
-                  frame.index <= StreamWire.maxWireSampleBoundary / factor, directions & ~board.gpioMask == 0,
+                  frame.index <= sampleBoundary / factor, directions & ~board.gpioMask == 0,
                   levels & ~board.gpioMask == 0, outputs & ~directions == 0, lease <= 1,
                   lease == 1 || directions == 0 else { throw StreamFailure.protocolError("Invalid GPIO evidence.") }
         case .end:
             guard ([8, 12, 32].contains(frame.payload.count) || candidateEnabled && frame.payload.count == 36), boot != nil, frame.timeUS >= lastDataTimeUS, frame.index >= nextIndex,
-                  frame.index <= StreamWire.maxWireSampleBoundary / factor, frame.flags & ~1 == 0, frame.auxiliary <= 4,
+                  frame.index <= sampleBoundary / factor, frame.flags & ~1 == 0, frame.auxiliary <= 4,
                   StreamWire.read(UInt64.self, frame.payload, at: 0) == received else {
                 throw StreamFailure.protocolError("The final sample counters did not reconcile.")
             }

@@ -94,6 +94,7 @@ struct StreamingWorkspace: View {
                         case .overview: ProjectOverviewPane(bench: bench)
                         case .study: BenchStudyView(bench: bench, project: project).id(project.identity.id)
                         case .library: StreamLibrary(bench: bench)
+                        case .headless: UnoHeadlessView(bench: bench)
                         case .calibration: ProjectCalibrationPane(bench: bench)
                         default: recordingPage
                         }
@@ -172,7 +173,7 @@ struct StreamingWorkspace: View {
                             }
                             .foregroundStyle(Color.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

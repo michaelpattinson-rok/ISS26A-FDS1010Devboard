@@ -12,6 +12,7 @@ nonisolated enum PicoCardImport {
         case unknown = "Unknown"
         case devboard = "Rev E.1 connected"
         case openInput = "GP26 open"
+        case openUnoInput = "A0 open"
         case knownInput = "Known electrical test input"
     }
 
@@ -21,6 +22,7 @@ nonisolated enum PicoCardImport {
         var digest: String
         var input: Wiring
         var approximateStart: Date?
+        var recordedStart: Date?
     }
 
     struct Preview: Identifiable, Equatable, Sendable {
@@ -34,32 +36,61 @@ nonisolated enum PicoCardImport {
         var high: UInt64
         var errors: UInt64
         var issue: String?
+        var uno: UnoCardImport.Source? = nil
+        var catalog = false
         var complete: Bool { issue == nil }
     }
 
     static func candidates(_ selections: [URL]) throws -> [URL] {
-        var found: [URL] = []
-        for url in selections {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isSymbolicLink != true else { continue }
-            if values.isDirectory == true {
-                let directory = url.lastPathComponent.uppercased() == "SBRUNS" ? url :
-                    url.appendingPathComponent("SBRUNS", isDirectory: true)
-                try StreamFiles.directory(directory)
-                found += try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
-                                                                      options: [.skipsHiddenFiles])
-                    .filter { $0.pathExtension.lowercased() == "sbr" }
-            } else if url.pathExtension.lowercased() == "sbr" {
-                found.append(url)
+        var found = Set<URL>()
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        func add(_ file: URL) throws {
+            let values = try file.resourceValues(forKeys: keys)
+            let name = file.lastPathComponent.uppercased()
+            let isPart = name.count == 12 && name.hasPrefix("U") && name.hasSuffix(".SBR") &&
+                name.dropFirst().prefix(7).allSatisfy { $0.isASCII && $0.isNumber }
+            if values.isSymbolicLink != true && values.isRegularFile == true && file.pathExtension.lowercased() == "sbr" &&
+                (!isPart || name == UnoCardImport.firstPart) {
+                found.insert(file.standardizedFileURL)
             }
         }
-        guard !found.isEmpty, found.count <= 256 else {
-            throw StreamFailure.storage("Choose a Pico card with recordings, or select up to 256 SBR files.")
+        for url in selections {
+            let values = try url.resourceValues(forKeys: keys)
+            guard values.isSymbolicLink != true else { continue }
+            if values.isDirectory == true {
+                let child = url.appendingPathComponent("SBRUNS", isDirectory: true)
+                let directory = (try StreamFiles.isPresent(child)) ? child : url
+                try StreamFiles.directory(directory)
+                let children = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
+                                                                           options: [.skipsHiddenFiles])
+                for candidate in children {
+                    try Task.checkCancellation()
+                    if UnoCardImport.isRunFolder(candidate) {
+                        let kind = try candidate.resourceValues(forKeys: keys)
+                        if kind.isDirectory == true && kind.isSymbolicLink != true {
+                            let first = candidate.appendingPathComponent(UnoCardImport.firstPart)
+                            if try StreamFiles.isPresent(first) { try add(first) }
+                        }
+                    } else if candidate.pathExtension.lowercased() == "sbr" {
+                        try add(candidate)
+                    }
+                }
+            } else if url.pathExtension.lowercased() == "sbr" {
+                try add(url)
+            }
         }
-        return found.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !found.isEmpty else {
+            throw StreamFailure.storage("Choose a microSD card or a folder containing Signal Bench recordings.")
+        }
+        return found.sorted { $0.path < $1.path }
     }
 
-    static func preview(_ url: URL) throws -> Preview { try scan(url).0 }
+    static func preview(_ url: URL) throws -> Preview {
+        if url.lastPathComponent.uppercased() == UnoCardImport.firstPart {
+            return try UnoCardImport.scan(url) { _ in }.0
+        }
+        return try scan(url).0
+    }
 
     private static func scan(_ url: URL, receive: (StreamFrame) throws -> Void = { _ in }) throws -> (Preview, StreamAccounting) {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -154,37 +185,94 @@ nonisolated enum PicoCardImport {
         return (report, accounting)
     }
 
-    static func publish(_ entry: Preview, in store: StreamProjectStore, wiring: Wiring, approximateStart: Date?) throws -> UUID {
+    static func catalogPreview(_ url: URL) throws -> Preview {
+        if url.lastPathComponent == UnoCardImport.firstPart && UnoCardImport.isRunFolder(url.deletingLastPathComponent()) {
+            return try UnoCardImport.catalog(url)
+        }
+        return try preview(url)
+    }
+
+    struct BatchResult: Sendable {
+        var lastID: UUID?
+        var count = 0
+        var issues: [String] = []
+    }
+
+    static func publishBatch(_ entries: [Preview], in store: StreamProjectStore,
+                             wiring: Wiring, approximateStart: Date?, progress: (Double) -> Void) throws -> BatchResult {
+        var result = BatchResult()
+        for (index, entry) in entries.enumerated() {
+            try Task.checkCancellation()
+            try store.verify()
+            do {
+                result.lastID = try publish(entry, in: store, wiring: wiring, approximateStart: approximateStart)
+                result.count += 1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let label = entry.catalog ? entry.url.deletingLastPathComponent().lastPathComponent : entry.url.lastPathComponent
+                result.issues.append(label + " " + error.localizedDescription)
+            }
+            progress(Double(index + 1) / Double(entries.count))
+        }
+        return result
+    }
+
+    static func publish(_ listed: Preview, in store: StreamProjectStore, wiring: Wiring, approximateStart: Date?) throws -> UUID {
         try store.verify()
+        let entry: Preview
+        if listed.catalog {
+            guard try catalogPreview(listed.url) == listed else {
+                throw StreamFailure.storage("The recording changed after it was listed. Read the card again.")
+            }
+            entry = try preview(listed.url)
+            guard entry.id == listed.id, entry.stream == listed.stream else {
+                throw StreamFailure.storage("The recording identity changed. Read the card again.")
+            }
+        } else { entry = listed }
         let runs = try StreamFiles.directory("runs", in: store.folder, create: true)
         let destination = runs.appendingPathComponent(entry.id.uuidString, isDirectory: true)
         if try StreamFiles.isPresent(destination) {
             let run = try store.openRun(entry.id)
-            guard run.picoCardOrigin?.digest == entry.origin.digest else {
+            let digest = entry.uno == nil ? run.picoCardOrigin?.digest : run.unoCardOrigin?.digest
+            guard digest == entry.origin.digest else {
                 throw StreamFailure.storage("This run ID already exists with different data.")
             }
             return run.id
         }
-        let staging = store.folder.appendingPathComponent(".pico-import-\(UUID().uuidString)", isDirectory: true)
+        let staging = store.folder.appendingPathComponent(".card-import-\(UUID().uuidString)", isDirectory: true)
         guard mkdir(staging.path, 0o700) == 0 else { throw StreamFiles.posix() }
         defer { try? FileManager.default.removeItem(at: staging) }
         try StreamFiles.publish(store.identity, at: staging.appendingPathComponent("project.json"))
         let temporary = try StreamProjectStore(opening: staging)
-        let settings = StreamRunSettings(mode: .main, nominalRate: rate, duration: Double(duration),
-                                         wiring: wiring.rawValue, acquisitionBoard: .picoW)
-        let name = "Pico Card " + entry.id.uuidString.prefix(8)
-        let run = try temporary.makeRun(name: name, description: "Imported from a Pico W microSD recording.", settings: settings, id: entry.id)
-        let writer = try StreamRunWriter(store: temporary, run: run, stream: entry.stream, firmware: entry.origin.firmware)
-        let (verified, accounting) = try scan(entry.url) { try writer.append($0) }
+        let board: AcquisitionBoard = entry.uno == nil ? .picoW : .unoR4
+        let seconds = entry.uno.map { Double($0.seconds) } ?? Double(duration)
+        let settings = StreamRunSettings(mode: .main, nominalRate: rate, duration: seconds,
+                                         wiring: wiring.rawValue, acquisitionBoard: board,
+                                         unoCardRecording: entry.uno == nil ? nil : true)
+        let name = (board == .picoW ? "Pico Card " : "Uno Card ") + entry.id.uuidString.prefix(8)
+        let run = try temporary.makeRun(name: name, description: "Imported from a \(board.title) microSD recording.", settings: settings, id: entry.id)
+        let writer = try StreamRunWriter(store: temporary, run: run, stream: entry.stream, firmware: entry.origin.firmware,
+                                         importedSampleCount: entry.uno == nil ? nil : entry.saved)
+        let (verified, accounting) = try entry.uno == nil
+            ? scan(entry.url) { try writer.append($0) }
+            : UnoCardImport.scan(entry.url) { try writer.append($0) }
         guard verified == entry else { throw StreamFailure.storage("The recording changed after preview. Read the card again.") }
         var saved = try writer.finish(accounting: accounting, issue: verified.issue)
         if verified.issue != nil && accounting.end == nil { saved.segments[0].unknown = true }
         var origin = verified.origin
         origin.input = wiring
-        origin.approximateStart = approximateStart
-        saved.picoCardOrigin = origin
-        if let approximateStart { saved.created = approximateStart }
+        origin.approximateStart = origin.recordedStart == nil ? approximateStart : nil
+        if entry.uno == nil { saved.picoCardOrigin = origin }
+        else { saved.unoCardOrigin = origin }
+        if let start = origin.recordedStart ?? origin.approximateStart {
+            saved.created = start
+            saved.segments[0].started = start
+        }
         try temporary.save(saved)
+        if entry.uno != nil {
+            try UnoCardImport.importJournal(verified, store: temporary, run: saved, startTick: accounting.startTimeUS)
+        }
         try Task.checkCancellation()
         try store.verify()
         let source = try temporary.runDirectory(saved.id)

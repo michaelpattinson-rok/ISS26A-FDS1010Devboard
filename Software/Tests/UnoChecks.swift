@@ -67,6 +67,7 @@ import Darwin
         try CurveChecks.require(legacy.run.version == 1 && legacy.run.settings.board == .picoW && legacy.run.settings.acquisitionBoard == nil,
                                 "Legacy projects keep their Pico format and inferred device")
         try averagedRun(in: store)
+        try spectrumEligibility(in: store)
         try signalHealth(in: store)
         let selection = try FixtureTemplateStudy.fullRange(uno)
         let prepared = try uno.prepared()
@@ -94,6 +95,69 @@ import Darwin
         verify.waitUntilExit()
         try CurveChecks.require(verify.terminationStatus == 0 && description.contains(board.title), "ZIP metadata preserves board identity")
         print("PASS: Uno PACK14 / raw faults / clocks / legacy reopen / 14-bit waveform and curve / ZIP board metadata")
+    }
+
+    private static func spectrumEligibility(in store: StreamProjectStore) throws {
+        let board = AcquisitionBoard.unoR4
+        let rate = 100_000
+        let windowStride = rate / 4
+        let cases: [(name: String, fault: UInt16?)] = [
+            ("clean 4095 and 4096", nil), ("low rail", 0), ("high rail", 16_383),
+            ("ADC error", 0x8000 | 5_000), ("clean after faults", nil)
+        ]
+        let count = cases.count * windowStride
+        let settings = StreamRunSettings(mode: .main, nominalRate: rate, duration: Double(count) / Double(rate),
+                                         acquisitionBoard: board)
+        let run = try store.makeRun(name: "Uno spectrum", description: "Synthetic FFT window eligibility", settings: settings)
+        let writer = try StreamRunWriter(store: store, run: run, stream: 4, firmware: "1.3")
+        var accounting = StreamAccounting(stream: 4, channel: 0, rate: rate, board: board)
+        func send(_ frame: StreamFrame) throws {
+            try accounting.accept(frame)
+            try writer.append(frame)
+        }
+        var clock = Data()
+        StreamWire.put(StreamWire.adcClock, into: &clock)
+        StreamWire.put(StreamWire.adcClock / UInt32(rate), into: &clock)
+        let start: UInt64 = 1_000_000
+        try send(.init(kind: .start, sequence: 0, stream: 4, boot: 5, index: 0, timeUS: start,
+                       count: 0, auxiliary: UInt32(rate), flags: 0, payload: clock))
+        for offset in stride(from: 0, to: count, by: StreamWire.maxSamples) {
+            let end = min(offset + StreamWire.maxSamples, count)
+            var payload = Data()
+            for index in offset..<end {
+                let clean: UInt16 = index.isMultiple(of: 2) ? 4095 : 4096
+                let fault = cases[index / windowStride].fault
+                StreamWire.put(index % windowStride == 8000 ? fault ?? clean : clean, into: &payload)
+            }
+            try send(.init(kind: .samples, sequence: accounting.nextSequence, stream: 4, boot: 5,
+                           index: UInt64(offset), timeUS: start + UInt64(end) * 1_000_000 / UInt64(rate),
+                           count: UInt32(end - offset), auxiliary: 0, flags: 0, payload: payload))
+        }
+        var ending = Data()
+        StreamWire.put(UInt64(count), into: &ending)
+        ending.append(Data(count: 24))
+        try send(.init(kind: .end, sequence: accounting.nextSequence, stream: 4, boot: 5,
+                       index: UInt64(count), timeUS: accounting.lastDataTimeUS, count: 0,
+                       auxiliary: 0, flags: 0, payload: ending))
+        let saved = try writer.finish(accounting: accounting, issue: nil)
+        let reader = try StreamRangeReader(store: store, run: store.openRun(saved.id)).prepared()
+        for (index, item) in cases.enumerated() {
+            let selection = StreamSelection(lower: Double(index * windowStride) / Double(rate),
+                                            upper: Double((index + 1) * windowStride) / Double(rate))
+            let spectra = try PostRunAnalysis.spectra(reader, selection: selection, exclusions: [])
+            if item.fault == nil {
+                try CurveChecks.require(spectra.count == 1 && spectra[0].windows == 1 &&
+                                        spectra[0].points.contains { $0.density > 0 },
+                                        "Uno FFT accepts \(item.name)")
+            } else {
+                try CurveChecks.require(spectra.isEmpty, "Uno FFT rejects the window containing a \(item.name)")
+            }
+        }
+        let full = try FixtureTemplateStudy.fullRange(reader)
+        let spectra = try PostRunAnalysis.spectra(reader, selection: full, exclusions: [])
+        try CurveChecks.require(spectra.count == 1 && spectra[0].windows == 2,
+                                "Uno FFT retains only the two clean windows across the full run")
+        print("PASS Uno FFT accepts 4095 and 4096, rejects both true rails and ADC errors, and resumes at the next clean window")
     }
 
     private static func signalHealth(in store: StreamProjectStore) throws {

@@ -388,6 +388,7 @@ struct StudioRangePanel: View {
             return try RunAnnotations.save(revision, reader: reader, replacing: expected)
         } completion: { revision in
             undoRevision = revision.id
+            bench.exclusionsDidChange(for: reader)
             refresh()
         }
     }
@@ -398,6 +399,7 @@ struct StudioRangePanel: View {
             try RunAnnotations.undo(reader, revision: revision)
         } completion: { _ in
             undoRevision = nil
+            bench.exclusionsDidChange(for: reader)
             refresh()
         }
     }

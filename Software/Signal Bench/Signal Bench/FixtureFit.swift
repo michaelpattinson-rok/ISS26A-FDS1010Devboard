@@ -96,7 +96,7 @@ nonisolated struct FixtureKernel {
         }
     }
 
-    static func usable(_ word: UInt16, board: AcquisitionBoard = .picoW) -> Bool {
+    static func usable(_ word: UInt16, board: AcquisitionBoard) -> Bool {
         word & 0x8000 == 0 && (1..<board.maxCode).contains(board.sampleCode(word))
     }
 

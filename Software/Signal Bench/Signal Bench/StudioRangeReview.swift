@@ -70,12 +70,15 @@ nonisolated enum StudioRangeReview {
     }
 
     static func analyze(_ original: StreamRangeReader, config: StudioRangeConfig, includePulses: Bool = true,
-                        expectedSourceHash: String? = nil, pairedSpectra: Bool = false,
+                        expectedSourceHash: String? = nil, pairedSpectra: Bool = false, includeRawSpectra: Bool = true,
                         contextSettings: ReviewSettings? = nil, referenceSettings: ReviewSettings? = nil,
                         change: ((ReviewDecisionChange) throws -> Void)? = nil,
                         source: ((StreamExportRange) throws -> Void)? = nil,
                         decision: ((StudioRangeDecision) throws -> Void)? = nil,
-                        interval: ((ReviewInterval) throws -> Void)? = nil) throws -> StudioRangeResult {
+                        interval: ((ReviewInterval) throws -> Void)? = nil,
+                        processedSample: ((UUID, UInt64, Double?, Bool, Bool) throws -> Void)? = nil,
+                        pairedSample: ((UUID, UInt64, Double, Double) -> Void)? = nil,
+                        spectralCheckpoint: () throws -> Void = {}) throws -> StudioRangeResult {
         let reader = try original.prepared()
         let selection = config.selection
         let duration = try reader.duration()
@@ -144,7 +147,7 @@ nonisolated enum StudioRangeReview {
             var peerValues: [Double] = []
             var reference: ReviewResult?
             if let referenceSettings {
-                if collector != nil { peerValues = Array(repeating: .nan, count: Int(hi - lo)) }
+                if collector != nil || pairedSample != nil { peerValues = Array(repeating: .nan, count: Int(hi - lo)) }
                 reference = try StudioReview.analyze(input, settings: referenceSettings, manual: [], approved: approved,
                     decisionLimit: 2 * span.words.count, markSelectionEdges: false, includePulses: includePulses, ownedIndices: owned) { index, _, processed, _, _ in
                         guard !peerValues.isEmpty, lo <= index, index < hi, let processed else { return }
@@ -154,6 +157,11 @@ nonisolated enum StudioRangeReview {
             let reviewed = try StudioReview.analyze(input, settings: config.settings, manual: [], approved: approved,
                                                     decisionLimit: 2 * span.words.count, markSelectionEdges: false, includePulses: includePulses, ownedIndices: owned) { index, word, processed, excluded, settling in
                 guard lo <= index, index < hi else { return }
+                try processedSample?(segment.id, index, processed, excluded, settling)
+                if let pairedSample, let processed, !peerValues.isEmpty {
+                    let peer = peerValues[Int(index - lo)]
+                    if peer.isFinite { pairedSample(segment.id, index, peer, processed) }
+                }
                 let seconds = time(index, segment)
                 let b = column(seconds)
                 let code = span.value(Int(index - span.first))
@@ -233,16 +241,21 @@ nonisolated enum StudioRangeReview {
             }
         }
         output.quality.minutes = quality.rows
-        output.spectra = try PostRunAnalysis.spectra(reader, selection: selection, exclusions: config.exclusions)
+        if includeRawSpectra {
+            output.spectra = try PostRunAnalysis.spectra(reader, selection: selection, exclusions: config.exclusions,
+                                                         checkpoint: spectralCheckpoint)
+        }
         output.pairedSpectra = collector?.results() ?? []
         return output
     }
 
-    static func save(_ reader: StreamRangeReader, config: StudioRangeConfig, proposal: ReviewProposal? = nil) throws -> StreamAnalysisManifest {
+    static func save(_ reader: StreamRangeReader, config: StudioRangeConfig, proposal: ReviewProposal? = nil,
+                     id: UUID = UUID(), cleaning: CleaningPreview? = nil, checkpoint: @escaping () throws -> Void = {},
+                     didRead: @escaping (Int) -> Void = { _ in }, verify: () throws -> Void = {}) throws -> StreamAnalysisManifest {
         var persisted = config
         persisted.comparisonContext = proposal?.reference ?? config.comparisonContext
         let parent = try StreamFiles.directory("analyses", in: reader.store.runDirectory(reader.run.id), create: true)
-        var manifest = StreamAnalysisManifest(run: reader.run.id, selection: config.selection, streams: reader.run.segments.map(\.stream),
+        var manifest = StreamAnalysisManifest(id: id, run: reader.run.id, selection: config.selection, streams: reader.run.segments.map(\.stream),
             analyzer: analyzer, analyzerVersion: version, profileRevision: config.profileRevision,
             rules: reader.run.settings.profile?.rules, annotationRevision: config.annotationRevision, outputs: [])
         _ = try ReviewFiles.publish(in: parent, name: manifest.id.uuidString) { stage in
@@ -253,8 +266,13 @@ nonisolated enum StudioRangeReview {
             let changed = try proposal?.reference.map { _ in try StreamOutput(stage.appendingPathComponent("decision-changes.jsonl")) }
             let result = try analyze(reader, config: persisted, expectedSourceHash: proposal?.sourceHash,
                                      pairedSpectra: true, referenceSettings: proposal?.reference,
-                                     change: { try changed?.item($0) }, source: { try source.item($0) },
-                                     decision: { try decisions.item($0) }, interval: { try intervals.item($0) })
+                                     change: { try changed?.item($0) }, source: { part in
+                                         try checkpoint()
+                                         try source.item(part)
+                                         didRead(part.input.count)
+                                     },
+                                     decision: { try decisions.item($0) }, interval: { try intervals.item($0) },
+                                     spectralCheckpoint: checkpoint)
             guard result.quality.samples > 0 else { throw StreamFailure.storage("The range contains no saved samples.") }
             let quality = try StreamOutput(stage.appendingPathComponent("quality.json"))
             try quality.write(StreamFiles.encoder.encode(result.quality))
@@ -285,6 +303,13 @@ nonisolated enum StudioRangeReview {
                 try provenance.write(StreamFiles.encoder.encode(proposal))
                 manifest.outputs.append(try provenance.finish(file: "review-recipe.json", type: "signalbench.review-recipe"))
             }
+            if let cleaning {
+                let report = try StreamOutput(stage.appendingPathComponent("cleaning.json"))
+                try report.write(StreamFiles.encoder.encode(cleaning))
+                manifest.outputs.append(try report.finish(file: "cleaning.json", type: "signalbench.cleaning-preview"))
+            }
+            try checkpoint()
+            try verify()
             try reader.store.verify()
             try StreamFiles.publish(manifest, at: stage.appendingPathComponent("analysis.json"))
         }

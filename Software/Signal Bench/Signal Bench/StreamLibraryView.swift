@@ -12,6 +12,7 @@ struct StreamLibrary: View {
     @State private var showResume = false
     @State private var showingList = true
     @State private var showProjectReview = false
+    @State private var showCleaning = false
     @State private var showBatchExport = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var archiveRequest: RunBatchExportRequest?
@@ -104,6 +105,12 @@ struct StreamLibrary: View {
                 }
             }
         }
+        .sheet(isPresented: $showCleaning) {
+            if let project = bench.project {
+                CleanProjectSheet(bench: bench, localAI: bench.localAI, store: project,
+                                  runs: (selectedItems.isEmpty ? entries : selectedItems).compactMap(\.run))
+            }
+        }
         .sheet(item: $archiveRequest, onDismiss: {
             guard let (request, name) = pendingArchive else { return }
             pendingArchive = nil
@@ -129,8 +136,6 @@ struct StreamLibrary: View {
             HStack {
                 Text("Run Library").font(.title2.weight(.semibold))
                 Spacer()
-                Button("Import Pico Card…", systemImage: "sdcard") { bench.choosePicoCard() }
-                    .labelStyle(.iconOnly).help("Import Pico Card…").disabled(bench.busy || bench.needsProjectAccess)
                 Menu {
                     Button("Export Selected Runs as ZIP…", action: requestBatchExport).disabled(!canExportSelection)
                     Button("Export Matching Runs Separately…") { showBatchExport = true }
@@ -142,6 +147,8 @@ struct StreamLibrary: View {
                 Button("Show Exports in Finder", systemImage: "folder") { bench.showExports() }
                     .labelStyle(.iconOnly).help("Show Exports in Finder").disabled(bench.busy)
             }
+            Button("Import Run from MicroSD Card", systemImage: "sdcard") { bench.choosePicoCard() }
+                .controlSize(.small).disabled(bench.busy || bench.needsProjectAccess)
             TextField("Search runs", text: $search, prompt: Text("Search runs")).textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Search runs")
             HStack {
@@ -165,6 +172,9 @@ struct StreamLibrary: View {
                     Text("\($0.formatted(.number.precision(.fractionLength(0...2)))) readings/s").tag(Optional($0))
                 }
             }.labelsHidden().accessibilityLabel("Filter by recorded rate")
+            Button("Clean Project…", systemImage: "waveform.path") { showCleaning = true }
+                .disabled(bench.busy || bench.needsProjectAccess || entries.compactMap(\.run).isEmpty)
+                .help("Preview cleaning for selected runs, or all matching runs when none are selected")
             Button("Review with Local AI…", systemImage: "sparkle.magnifyingglass") {
                 openProjectReview(entries.compactMap(\.run))
             }.disabled(bench.busy || !entries.contains { $0.run.map(eligibleForReview) ?? false })
@@ -173,7 +183,7 @@ struct StreamLibrary: View {
                 let unfiltered = search.isEmpty && filter == nil && filterStatus == nil && filterRate == nil && filterBoard == nil
                 ContentUnavailableView(unfiltered ? "No recordings yet" : "No matching runs",
                                        systemImage: "waveform.path",
-                                       description: Text(unfiltered ? "Start a recording to add it to this Project." : "Change the search or filters."))
+                                       description: Text(unfiltered ? "Record a run or import one from a microSD card." : "Change the search or filters."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(entries, selection: Binding(get: { selectedIDs }, set: updateListSelection)) { item in
@@ -377,10 +387,12 @@ struct StreamStudioView: View {
                                 Text("The raw samples are in a recoverable Project draft.").foregroundStyle(.secondary)
                             } else {
                                 Text(reader.run.description).foregroundStyle(.secondary).textSelection(.enabled)
-                                if let card = reader.run.picoCardOrigin {
-                                    Text("Pico Card · " + card.input.rawValue)
+                                if let card = reader.run.cardOrigin {
+                                    Text(reader.run.boardLabel + " microSD · " + card.input.rawValue)
                                         .font(.callout).foregroundStyle(.secondary)
-                                    Text(card.approximateStart.map {
+                                    Text(card.recordedStart.map {
+                                        "Recorded " + $0.formatted(date: .abbreviated, time: .standard)
+                                    } ?? card.approximateStart.map {
                                         "Approximate start " + $0.formatted(date: .abbreviated, time: .shortened)
                                     } ?? "Recording date unknown")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -393,13 +405,20 @@ struct StreamStudioView: View {
                                 Button("Edit Run Details…", action: rename)
                                 Button("Export…") { exportName = reader.run.name; showExport = true }
                                     .disabled(duration <= 0)
-                                if reader.run.status == .interrupted, reader.run.settings.mainsHum == nil, reader.run.picoCardOrigin == nil {
+                                if reader.run.status == .interrupted, reader.run.settings.mainsHum == nil, reader.run.cardOrigin == nil {
                                     Button("Continue Recording…", action: resume)
                                         .disabled(!bench.canStart || !canResume)
                                 }
                                 Button("Storage…", systemImage: "externaldrive") { showStorage = true }
                                     .disabled(recoveredSampleCount == 0)
                                 Button("Flag Manager…", systemImage: "flag") { bench.openRunTimeline(reader.run.id) }
+                                if reader.run.unoCardOrigin != nil,
+                                   let folder = try? reader.store.runDirectory(reader.run.id),
+                                   (try? StreamFiles.isPresent(folder.appendingPathComponent(UnoCardImport.journalName))) == true {
+                                    Button("Show Uno Journal in Finder", systemImage: "list.bullet.rectangle") {
+                                        bench.revealUnoJournal(reader.run.id)
+                                    }
+                                }
                                 Button("View in Finder", systemImage: "folder") { bench.revealRun(reader.run.id) }
                             }.fixedSize().disabled(bench.busy)
                         }
@@ -509,6 +528,11 @@ struct StreamStudioView: View {
         .onChange(of: bench.dotDensity) { _, _ in if bench.waveformStyle == .points { requestPlot() } }
         .onChange(of: bench.waveformStyle) { _, _ in requestPlot() }
         .task(id: bench.qualityRevisions[reader.run.id]) { await refreshOverview() }
+        .task(id: bench.jobs.filter { $0.kind == .cleanRun && $0.input.run == reader.run.id && $0.state == .completed }.map(\.id)) {
+            let input = reader
+            let worker = Task.detached(priority: .utility) { try StreamStudio.analyses(input) }
+            if let results = try? await worker.value, !Task.isCancelled { analyses = results }
+        }
         .sheet(isPresented: $showExport) { exportSheet }
         .sheet(isPresented: $showStorage) { storageSheet }
         .onChange(of: sampleJump?.id) { _, _ in openRequestedSample() }
@@ -558,7 +582,7 @@ struct StreamStudioView: View {
                 analyses.insert($0, at: 0)
             }
         }
-        .sheet(isPresented: $showNoiseReview) { noiseReviewSheet }
+        .sheet(isPresented: $showNoiseReview) { noiseReviewSheet(noiseReview) }
         .confirmationDialog("Apply the proposed exclusions?", isPresented: $approveNoiseMasks) {
             Button("Apply Exclusions") { applyNoiseReview() }
         } message: {
@@ -596,8 +620,12 @@ struct StreamStudioView: View {
                 }
                 if let statistics = analysis.statistics { stats(statistics) }
                 if let revision = analysis.profileRevision { Text("Calibration revision \(revision.uuidString)").textSelection(.enabled) }
-                ForEach(analysis.outputs, id: \.file) { output in
-                    Text("\(output.file) · \(output.type) · version \(output.version)").font(.caption)
+                if ProjectCleaning.isResult(analysis) {
+                    CleanedRevisionSummary(reader: reader, manifest: analysis)
+                } else {
+                    ForEach(analysis.outputs, id: \.file) { output in
+                        Text("\(output.file) · \(output.type) · version \(output.version)").font(.caption)
+                    }
                 }
                 HStack {
                     Spacer()
@@ -610,7 +638,11 @@ struct StreamStudioView: View {
                         Button("Review Results") { openNoiseReview(analysis) }
                     }
                     if analysis.analyzer == StudioRangeReview.analyzer {
-                        Button("Open Range Review") { reopenRange(analysis) }
+                        Button(ProjectCleaning.isResult(analysis) ? "Open Cleaned Revision" : "Open Range Review") { reopenRange(analysis) }
+                        if ProjectCleaning.isResult(analysis) {
+                            Button("Export Processed CSV…") { exportProcessed(analysis) }
+                                .disabled(bench.busy)
+                        }
                     }
                     if analysis.analyzer == "signalbench.waveform-review" {
                         Button("Open Review") { reopen(analysis) }
@@ -754,7 +786,7 @@ struct StreamStudioView: View {
                         Text(recoveredSampleCount > 0 ? "\(recoveredSampleCount.formatted()) saved samples in this run." : "No raw samples have been recovered yet.")
                             .font(.callout).foregroundStyle(.secondary)
                         Spacer(minLength: 6)
-                        if canResume, reader.run.settings.mainsHum == nil, reader.run.picoCardOrigin == nil {
+                        if canResume, reader.run.settings.mainsHum == nil, reader.run.cardOrigin == nil {
                             Button("Continue in New Segment…", action: resume).disabled(!bench.canStart)
                         }
                     }
@@ -976,7 +1008,7 @@ struct StreamStudioView: View {
 
     private func analysisTitle(_ result: StreamAnalysisManifest) -> String {
         switch result.analyzer {
-        case StudioRangeReview.analyzer: "Range review"
+        case StudioRangeReview.analyzer: ProjectCleaning.isResult(result) ? "Cleaned revision" : "Range review"
         case "signalbench.waveform-review": "Waveform review"
         case PostRunAnalysis.noiseAnalyzer: "Noise review"
         case FixtureSelection.analyzer: "Fixture waveform fit"
@@ -1184,6 +1216,28 @@ struct StreamStudioView: View {
         lower = max(0, center - 1)
         upper = min(duration, center + 1)
         requestPlot()
+    }
+
+    private func exportProcessed(_ analysis: StreamAnalysisManifest) {
+        let reader = reader
+        let panel = NSOpenPanel()
+        panel.title = "Export Processed Waveform"
+        panel.prompt = "Export Here"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let name = "Processed " + String(analysis.id.uuidString.prefix(8))
+        let grant = ProcessedExportGrant(folder)
+        bench.perform("Exporting processed waveform") {
+            try withExtendedLifetime(grant) {
+                try ProjectCleaning.export(reader, revision: analysis.id, to: folder, name: name,
+                                           checkpoint: { try Task.checkCancellation() })
+            }
+        } completion: { url in
+            withExtendedLifetime(grant) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            bench.notice = "Exported \(url.lastPathComponent)."
+        }
     }
 
     private func reopenRange(_ analysis: StreamAnalysisManifest) {
@@ -1491,7 +1545,8 @@ struct StreamStudioView: View {
     @ViewBuilder private func proposalActions(_ count: Int) -> some View {
         Text("\(count.formatted()) proposed exclusions").foregroundStyle(.secondary)
         Button("Hide Preview") { previewNoiseMasks = false }
-        Button("Apply…") { approveNoiseMasks = true }.disabled(bench.busy || count == 0)
+        Button("Apply…") { approveNoiseMasks = true }
+            .disabled(bench.busy || count == 0 || noiseReview?.current != true || annotations?.id != noiseReview?.annotationRevision)
     }
 
     private func sampleTime(_ segment: UUID, _ sample: UInt64) -> Double? {
@@ -1512,11 +1567,41 @@ struct StreamStudioView: View {
         }
     }
 
-    private var noiseReviewSheet: some View {
+    private func refreshNoiseReview() {
+        let original = rangeReader ?? reader
+        bench.perform("Refreshing noise review") {
+            let input = try StreamRangeReader(store: original.store, run: original.store.openRun(original.run.id)).prepared()
+            guard let overview = try WaveformOverview.read(input) ?? WaveformOverview.build(input, publish: true) else {
+                throw StreamFailure.storage("This run has no saved samples.")
+            }
+            let lease = try ProjectReview.ReadLease(input.store.runDirectory(input.run.id))
+            defer { withExtendedLifetime(lease) {} }
+            guard try input.store.openRun(input.run.id) == input.run else { throw ReviewWorkerError.stale }
+            let manifest = try PostRunAnalysis.noise(input, overview: overview)
+            return (manifest, try PostRunAnalysis.load(manifest, reader: input))
+        } completion: { manifest, review in
+            analyses.insert(manifest, at: 0)
+            noiseReview = review
+            spectrumIndex = 0
+            previewNoiseMasks = false
+        }
+    }
+
+    #if STREAM_TESTING
+    func noiseReviewForLayout(_ review: PostRunAnalysis.Review) -> some View { noiseReviewSheet(review) }
+    #endif
+
+    private func noiseReviewSheet(_ noiseReview: PostRunAnalysis.Review?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Noise Review").font(.title2.weight(.semibold))
             if let noiseReview {
-                Text("\(noiseReview.proposals.count.formatted()) proposed exclusions. Review them on the waveform before applying.")
+                if !noiseReview.current {
+                    Text("This saved review uses earlier exclusions or spectrum settings.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Refresh Noise Review", action: refreshNoiseReview).disabled(bench.busy)
+                }
+                Text(noiseReview.proposals.isEmpty ? "No proposed exclusions." :
+                     "\(noiseReview.proposals.count.formatted()) proposed exclusions.")
                     .fixedSize(horizontal: false, vertical: true)
                 if let first = noiseReview.proposals.first, let time = sampleTime(first.range.segment, first.range.first) {
                     Button("Preview on Waveform") {
@@ -1527,8 +1612,10 @@ struct StreamStudioView: View {
                 }
                 if noiseReview.spectra.indices.contains(spectrumIndex) {
                     let item = noiseReview.spectra[spectrumIndex]
-                    Stepper("Spectrum snapshot \(spectrumIndex + 1) of \(noiseReview.spectra.count)",
-                            value: $spectrumIndex, in: 0...(noiseReview.spectra.count - 1))
+                    if noiseReview.spectra.count > 1 {
+                        Stepper("Spectrum snapshot \(spectrumIndex + 1) of \(noiseReview.spectra.count)",
+                                value: $spectrumIndex, in: 0...(noiseReview.spectra.count - 1))
+                    }
                     NoiseSpectrumView(spectrum: item)
                     if let first = item.ranges.first, let time = sampleTime(first.segment, first.first) {
                         Button("Show Source Samples") { showNoiseReview = false; jump(time, width: 0.1) }.buttonStyle(.link)
@@ -1542,7 +1629,10 @@ struct StreamStudioView: View {
     }
 
     private func applyNoiseReview() {
-        guard let noiseReview else { return }
+        guard let noiseReview, noiseReview.current, annotations?.id == noiseReview.annotationRevision else {
+            bench.notice = "Run a fresh noise review before applying exclusions."
+            return
+        }
         var revision = annotations ?? .init()
         revision.policy = .conservative
         revision.autoSettings = noiseReview.settings
@@ -1553,6 +1643,7 @@ struct StreamStudioView: View {
             try RunAnnotations.save(next, reader: reader, replacing: expected)
         } completion: { result in
             annotations = result
+            bench.exclusionsDidChange(for: reader)
             previewNoiseMasks = false
         }
     }
@@ -1767,4 +1858,15 @@ struct NoiseSpectrumView: View {
             Text("Vertical scale in dB relative to 1 ADC code²/Hz").font(.caption).foregroundStyle(.secondary)
         }
     }
+}
+
+
+private final class ProcessedExportGrant: @unchecked Sendable {
+    private let folder: URL
+    private let scoped: Bool
+    init(_ folder: URL) {
+        self.folder = folder
+        scoped = folder.startAccessingSecurityScopedResource()
+    }
+    deinit { if scoped { folder.stopAccessingSecurityScopedResource() } }
 }

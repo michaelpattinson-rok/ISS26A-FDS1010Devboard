@@ -9,6 +9,12 @@ nonisolated enum PostRunOption: String, Codable, CaseIterable, Identifiable, Sen
 
 nonisolated enum PostRunAnalysis {
     static let noiseAnalyzer = "signalbench.noise-review"
+    static let noiseVersion = 3
+
+    static func reusable(_ manifest: StreamAnalysisManifest, overview: WaveformOverview, annotations: UUID?) -> Bool {
+        manifest.analyzer == noiseAnalyzer && manifest.analyzerVersion == noiseVersion &&
+        manifest.sourceHash == overview.sourceHash && manifest.annotationRevision == annotations
+    }
 
     struct Spectrum: Codable, Sendable {
         struct Point: Codable, Sendable {
@@ -29,10 +35,12 @@ nonisolated enum PostRunAnalysis {
         let settings: ReviewSettings
         let proposals: [ReviewInterval]
         let spectra: [Spectrum]
+        let annotationRevision: UUID?
+        let current: Bool
     }
 
     static func load(_ manifest: StreamAnalysisManifest, reader: StreamRangeReader) throws -> Review {
-        guard manifest.analyzer == noiseAnalyzer, (1...2).contains(manifest.analyzerVersion), manifest.run == reader.run.id,
+        guard manifest.analyzer == noiseAnalyzer, (1...noiseVersion).contains(manifest.analyzerVersion), manifest.run == reader.run.id,
               let overview = try WaveformOverview.read(reader), overview.sourceHash == manifest.sourceHash else {
             throw StreamFailure.storage("This noise review describes an earlier saved prefix. Reprocess this run to review new samples.")
         }
@@ -58,7 +66,10 @@ nonisolated enum PostRunAnalysis {
             try StreamFiles.decoder.decode(Spectrum.self, from: Data($0))
         }
         guard proposals.count <= 20_000, spectra.count <= 32 else { throw StreamFailure.storage("The review exceeds its size limit.") }
-        return .init(settings: settings, proposals: proposals, spectra: spectra)
+        let annotations = try RunAnnotations.read(reader)?.id
+        return .init(settings: settings, proposals: proposals, spectra: spectra,
+                     annotationRevision: manifest.annotationRevision,
+                     current: reusable(manifest, overview: overview, annotations: annotations))
     }
 
     static func noise(_ reader: StreamRangeReader, overview: WaveformOverview) throws -> StreamAnalysisManifest {
@@ -71,7 +82,7 @@ nonisolated enum PostRunAnalysis {
         let parent = try StreamFiles.directory("analyses", in: runDirectory, create: true)
         var manifest = StreamAnalysisManifest(run: run.id, selection: full,
                                               streams: run.segments.map(\.stream), analyzer: noiseAnalyzer,
-                                              analyzerVersion: 2, profileRevision: run.settings.profile?.id, rules: nil,
+                                              analyzerVersion: noiseVersion, profileRevision: run.settings.profile?.id, rules: nil,
                                               annotationRevision: annotations?.id,
                                               sourceHash: overview.sourceHash, outputs: [])
         _ = try ReviewFiles.publish(in: parent, name: manifest.id.uuidString) { stage in
@@ -102,7 +113,7 @@ nonisolated enum PostRunAnalysis {
     // One non-overlapping Hann window on each quarter-second sample grid.
     // A window must be wholly inside the range and one usable segment.
     static func spectra(_ reader: StreamRangeReader, selection: StreamSelection,
-                        exclusions: [ReviewInterval]) throws -> [Spectrum] {
+                        exclusions: [ReviewInterval], checkpoint: () throws -> Void = {}) throws -> [Spectrum] {
         let masks = RunAnnotations.merged(exclusions)
         var averages: [Double: ADCSpectrumAverage] = [:]
         var samples: [Double: UInt64] = [:]
@@ -113,6 +124,8 @@ nonisolated enum PostRunAnalysis {
         var words: [Double] = []
         var references: [StreamRangeReference] = []
         try reader.visit(selection) { part in
+            try checkpoint()
+            let board = part.segment.board
             let rate = part.configuredRate
             let first = part.reference.first
             let end = first + UInt64(part.reference.count)
@@ -149,8 +162,8 @@ nonisolated enum PostRunAnalysis {
                     part.words.withUnsafeBytes { data in
                         for index in cursor..<stop {
                             let word = UInt16(littleEndian: data.loadUnaligned(fromByteOffset: 2 * Int(index - first), as: UInt16.self))
-                            guard FixtureKernel.usable(word) else { clean = false; break }
-                            words.append(part.groups?[Int(index - first)].mean ?? Double(part.segment.board.sampleCode(word)))
+                            guard FixtureKernel.usable(word, board: board) else { clean = false; break }
+                            words.append(part.groups?[Int(index - first)].mean ?? Double(board.sampleCode(word)))
                         }
                     }
                     if clean {

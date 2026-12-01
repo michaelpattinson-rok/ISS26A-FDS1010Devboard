@@ -40,7 +40,7 @@ final class StreamingBench: ObservableObject {
     enum Page: String, CaseIterable, Identifiable {
         case overview = "Overview", record = "Main", manual = "Manual", manualRaw = "Manual Raw"
         case diagnosis = "Diagnosis", calibration = "Calibration", calibrated = "Calibrated Run"
-        case library = "Run Library", study = "Bench Test"
+        case library = "Run Library", headless = "Headless", study = "Bench Test"
 
         var symbol: String {
             switch self {
@@ -52,6 +52,7 @@ final class StreamingBench: ObservableObject {
             case .calibration: "slider.horizontal.3"
             case .calibrated: "waveform.path.ecg"
             case .library: "books.vertical"
+            case .headless: "sdcard"
             case .study: "checklist"
             }
         }
@@ -140,6 +141,14 @@ final class StreamingBench: ObservableObject {
         prerunEpoch = result?.report.passed == true ? connectionEpoch : nil
     }
 
+    func setHeadlessForLayout(_ value: UnoHeadlessStatus?) {
+        board = .unoR4
+        headlessAvailable = value != nil
+        connected = value != nil
+        status = value == nil ? "Disconnected" : "Connected"
+        headlessStatus = value
+    }
+
     func setJobsForLayout(_ values: [ProjectJob]) { jobs = values }
     func setTimelineForTest(_ request: RunTimelineRequest) { timeline = request }
     func setQualityForLayout(_ id: UUID, progress: WaveformOverview.Progress) { qualityProgress[id] = progress }
@@ -162,21 +171,51 @@ final class StreamingBench: ObservableObject {
     @Published var archiveRequest: ProjectArchiveRequest?
     @Published var picoCardRequest: PicoCardRequest?
     @Published private(set) var reservedGPIO: UInt32 = 0
+    @Published private(set) var headlessAvailable = false
+    @Published private(set) var headlessStatus: UnoHeadlessStatus?
+    @Published private(set) var headlessRequest = false
+    @Published private(set) var headlessError: String?
+
+    var canManageHeadless: Bool {
+        headlessAvailable && connected && !headlessRequest && headlessStatus?.state.busy == false && !recording && !quitting
+    }
+
+    func refreshHeadless() {
+        if headlessAvailable && !recording && !quitting { recorder.refreshHeadless() }
+    }
+
+    func syncHeadlessClock() {
+        guard canManageHeadless, headlessStatus?.multipleRuns == true else { return }
+        headlessError = nil
+        recorder.syncHeadlessClock()
+    }
+
+    func setHeadlessDuration(_ seconds: Int) {
+        guard canManageHeadless else { return }
+        headlessError = nil
+        recorder.setHeadlessDuration(seconds)
+    }
+
+    func formatHeadlessCard(_ card: UInt64) {
+        guard canManageHeadless, headlessStatus?.cardID == card else { return }
+        headlessError = nil
+        recorder.formatHeadlessCard(card)
+    }
     private var picoSDState: String?
     var controllableGPIO: UInt32 { board.gpioMask & ~reservedGPIO }
 
     func choosePicoCard() {
         guard let project, !busy, !quitting, verifyProjectAccess() else { return }
         let picker = NSOpenPanel()
-        picker.title = "Choose a Pico Card or Recording Files"
+        picker.title = "Choose a MicroSD Card or Recording Folder"
         picker.prompt = "Check Recordings"
         picker.canChooseDirectories = true
-        picker.canChooseFiles = true
-        picker.allowsMultipleSelection = true
+        picker.canChooseFiles = false
+        picker.allowsMultipleSelection = false
         guard picker.runModal() == .OK else { return }
         let grants = picker.urls.map(StreamFolderGrant.init)
         let projectID = project.identity.id
-        performWithProgress("Checking Pico card") { progress in
+        performWithProgress("Checking microSD recordings") { progress in
             let files = try PicoCardImport.candidates(grants.map(\.url))
             var runs: [PicoCardImport.Preview] = []
             var issues: [String] = []
@@ -184,7 +223,7 @@ final class StreamingBench: ObservableObject {
             for (index, file) in files.enumerated() {
                 try Task.checkCancellation()
                 do {
-                    let run = try PicoCardImport.preview(file)
+                    let run = try PicoCardImport.catalogPreview(file)
                     if seen.insert(run.id).inserted { runs.append(run) }
                     else { issues.append("\(file.lastPathComponent): duplicate ID in this selection.") }
                 } catch is CancellationError { throw CancellationError() }
@@ -203,19 +242,17 @@ final class StreamingBench: ObservableObject {
         guard let project, project.identity.id == request.projectID, !entries.isEmpty,
               !busy, !quitting, verifyProjectAccess() else { return }
         let projectGrant = folderAccess
-        performWithProgress("Importing Pico recordings", failure: { [weak self] in self?.reload() }) { progress in
+        performWithProgress("Importing microSD recordings", failure: { [weak self] in self?.reload() }) { progress in
             try withExtendedLifetime((request, projectGrant)) {
-                var last: UUID?
-                for (index, entry) in entries.enumerated() {
-                    try Task.checkCancellation()
-                    last = try PicoCardImport.publish(entry, in: project, wiring: wiring, approximateStart: date)
-                    progress(Double(index + 1) / Double(entries.count))
-                }
-                return last
+                try PicoCardImport.publishBatch(entries, in: project, wiring: wiring, approximateStart: date, progress: progress)
             }
-        } completion: { [self] id in
-            reload(id)
-            notice = "Pico recordings are available in the Run Library."
+        } completion: { [self] result in
+            reload(result.lastID)
+            var message = "Imported \(result.count) \(result.count == 1 ? "recording" : "recordings")."
+            if !result.issues.isEmpty {
+                message += " \(result.issues.count) could not be imported. " + result.issues.prefix(2).joined(separator: " ")
+            }
+            notice = message
         }
     }
     @Published var operation: String?
@@ -229,6 +266,7 @@ final class StreamingBench: ObservableObject {
     private var jobDestinations: [UUID: StreamFolderGrant] = [:]
     private var jobProgressWrites: [UUID: Double] = [:]
     private var jobClosureState: ProjectJob.State?
+    @Published private(set) var operatorPausedJob: UUID?
     var projectJobsUnfinished: Bool { jobTask != nil || jobs.contains { $0.state.unfinished } }
     var jobsActive: Bool { jobID != nil && !recording || projectReviewRunning || !qualityProgress.isEmpty }
 
@@ -286,7 +324,8 @@ final class StreamingBench: ObservableObject {
     var needsQuitDrain: Bool { !quitting && (busy || timelineSaving || projectJobsUnfinished || qualityTask != nil) }
     var selectedRun: StreamRun? { runs.first { $0.id == selection }?.run }
     var canStart: Bool {
-        streaming && project != nil && (!busy || projectReviewRunning) && !pendingRecording &&
+        streaming && !headlessRequest && headlessStatus?.state.busy != true && project != nil &&
+            (!busy || projectReviewRunning) && !pendingRecording &&
             !quitting && !needsProjectAccess && draftDecision == nil
     }
 
@@ -703,8 +742,8 @@ final class StreamingBench: ObservableObject {
     }
 
     func resume(_ run: StreamRun) {
-        guard run.picoCardOrigin == nil else {
-            notice = "Start a new run on the Pico to record more data."
+        guard run.cardOrigin == nil else {
+            notice = "Start a new run on the device to record more data."
             return
         }
         guard run.settings.mainsHum == nil else {
@@ -732,7 +771,7 @@ final class StreamingBench: ObservableObject {
             return
         }
         if let jobTask, let id = jobID, let job = jobs.first(where: { $0.id == id }),
-           job.input.run == run.id || job.fixtureInputs?.contains(run.id) == true {
+           job.inputRuns.contains(run.id) {
             // The job holds a shared lease on the run. Release it before
             // acquiring the writer lock, and require a fresh job plan afterward.
             jobClosureState = .interrupted
@@ -740,6 +779,7 @@ final class StreamingBench: ObservableObject {
             afterWork(jobTask) { [weak self] in self?.resume(run, with: check) }
             return
         }
+        pauseProjectJob()
         if let check, let profile = run.settings.profile {
             let epoch = connectionEpoch
             let revision = setupRevision
@@ -878,6 +918,17 @@ final class StreamingBench: ObservableObject {
             guard NSWorkspace.shared.open(folder) else { throw StreamFailure.storage("Finder could not open this run folder.") }
         } catch {
             if verifyProjectAccess() { notice = "Could not open the run in Finder. " + error.localizedDescription }
+        }
+    }
+
+    func revealUnoJournal(_ id: UUID) {
+        guard let project else { return }
+        do {
+            let file = try project.finderFolder(for: id).appendingPathComponent(UnoCardImport.journalName)
+            guard try StreamFiles.isPresent(file) else { throw StreamFailure.storage("The Uno journal is unavailable.") }
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } catch {
+            if verifyProjectAccess() { notice = error.localizedDescription }
         }
     }
 
@@ -1060,6 +1111,19 @@ final class StreamingBench: ObservableObject {
         case let .sdCapabilities(mask, state):
             reservedGPIO = mask
             picoSDState = state
+        case .headlessAvailable(let available):
+            headlessAvailable = available
+        case .headlessStatus(let update):
+            headlessStatus = update
+            if update.state == .fault {
+                headlessError = "Check the OLED for the card or recording error."
+            } else if update.state == .ready || update.state == .saved {
+                headlessError = nil
+            }
+        case .headlessRequest(let waiting):
+            headlessRequest = waiting
+        case .headlessError(let message):
+            headlessError = message
         case .connecting:
             connecting = true
             status = "Checking firmware"
@@ -1086,6 +1150,10 @@ final class StreamingBench: ObservableObject {
             customRates = false
             reservedGPIO = 0
             picoSDState = nil
+            headlessAvailable = false
+            headlessStatus = nil
+            headlessRequest = false
+            headlessError = nil
             deviceAveragingAvailable = false
             deviceRates = []
             diagnosticChannels = []
@@ -1462,6 +1530,8 @@ final class StreamingBench: ObservableObject {
                 folder = grant.url
             } else if job.picksDestination {
                 folder = try project.exports()
+            } else if job.kind == .cleanRun {
+                folder = try StreamFiles.directory("analyses", in: project.runDirectory(job.input.run), create: false)
             } else if job.curve?.action == .fit {
                 folder = try CurveStore.root(project, project.openRun(job.input.run), create: false)
             } else if job.curve?.action == .standalone {
@@ -1495,6 +1565,18 @@ final class StreamingBench: ObservableObject {
         catch { notice = "Job history could not be saved. " + error.localizedDescription; return false }
     }
 
+    func pauseCleaningJob(_ id: UUID) {
+        guard id == jobID, jobs.contains(where: { $0.id == id && $0.kind == .cleanRun && $0.state == .running }) else { return }
+        operatorPausedJob = id
+        pauseProjectJob()
+    }
+
+    func resumeCleaningJob(_ id: UUID) {
+        guard !busy, operatorPausedJob == id else { return }
+        operatorPausedJob = nil
+        scheduleProjectJobs()
+    }
+
     private func pauseProjectJob() {
         guard let project, let id = jobID, var job = jobs.first(where: { $0.id == id }), job.state == .running else { return }
         jobControl?.setPaused(true)
@@ -1519,6 +1601,7 @@ final class StreamingBench: ObservableObject {
     private func scheduleProjectJobs() {
         guard let project, !busy, !pendingRecording, !quitting, !closeAfterDrain, !needsProjectAccess else { return }
         if let id = jobID, var job = jobs.first(where: { $0.id == id }), job.state == .paused {
+            guard operatorPausedJob != id else { return }
             job.state = .running
             _ = updateJob(job, in: project)
             jobControl?.setPaused(false)
@@ -1552,6 +1635,7 @@ final class StreamingBench: ObservableObject {
             let disposition = jobClosureState
             jobControl = nil
             jobID = nil
+            operatorPausedJob = nil
             jobTask = nil
             jobClosureState = nil
             var final = jobs.first(where: { $0.id == next.id }) ?? next
@@ -1612,6 +1696,14 @@ final class StreamingBench: ObservableObject {
         } catch { notice = "Could not save the pause. " + error.localizedDescription }
     }
 
+    func exclusionsDidChange(for reader: StreamRangeReader) {
+        guard project?.identity.id == reader.store.identity.id else { return }
+        let id = reader.run.id
+        qualityDone.remove(id)
+        qualityIssues[id] = nil
+        if qualityProgress[id] != nil { qualityWorker?.cancel() }
+    }
+
     func retryPostRun(_ id: UUID) {
         do {
             guard let project else { return }
@@ -1661,30 +1753,36 @@ final class StreamingBench: ObservableObject {
                         self?.qualityProgress[id] = .init(stage: .analyzing, scanned: count, total: count)
                     }
                     let results = try StreamStudio.analyses(reader)
-                    if option == .noise && !results.contains(where: {
-                        $0.analyzer == PostRunAnalysis.noiseAnalyzer && $0.sourceHash == overview.sourceHash
-                    }) {
-                        _ = try PostRunAnalysis.noise(reader, overview: overview)
-                    }
+                    let range = StreamSelection(lower: 0, upper: overview.duration)
+                    var annotations = try RunAnnotations.read(reader)?.id
                     if (calibrated || option == .profile && run.settings.purpose == nil),
                        let profile = run.settings.profile, profile.valid, profile.measurementReady,
-                       run.settings.channel == 0, !run.hasCadenceMismatch,
-                       !results.contains(where: {
-                           $0.analyzer == "signalbench.profile-pulses" && $0.profileRevision == profile.id &&
-                               ($0.sourceHash == overview.sourceHash ||
-                                ($0.sourceHash == nil && $0.selection.lower == 0 && $0.selection.upper == overview.duration &&
-                                 $0.created >= (run.segments.last?.started ?? .distantFuture)))
-                       }) {
-                        let range = StreamSelection(lower: 0, upper: overview.duration)
+                       run.settings.channel == 0, !run.hasCadenceMismatch {
+                        let existingPulse = results.filter {
+                            $0.analyzer == "signalbench.profile-pulses" && $0.profileRevision == profile.id &&
+                            $0.selection == range &&
+                            ($0.sourceHash == overview.sourceHash ||
+                             ($0.sourceHash == nil && $0.created >= (run.segments.last?.started ?? .distantFuture)))
+                        }
                         let policy = run.settings.noisePolicy ?? .review
-                        if calibrated, policy != .review, try RunAnnotations.read(reader) == nil {
+                        if calibrated, policy != .review, annotations == nil, existingPulse.isEmpty {
                             let settings = ReviewSettings(profile: profile)
                             let masks = try RunAnnotations.preview(reader, selection: range, policy: policy, settings: settings)
                             try Task.checkCancellation()
-                            _ = try RunAnnotations.save(.init(masks: masks, policy: policy, autoSettings: settings, noiseProfile: profile.id),
-                                                        reader: reader, replacing: nil)
+                            annotations = try RunAnnotations.save(.init(masks: masks, policy: policy, autoSettings: settings,
+                                                                         noiseProfile: profile.id), reader: reader, replacing: nil).id
                         }
-                        _ = try StreamStudio.save(reader, selection: range, rules: profile.rules, sourceHash: overview.sourceHash)
+                        if !existingPulse.contains(where: {
+                            $0.sourceHash == overview.sourceHash && $0.analyzerVersion == ContinuousPulseScan.algorithmVersion &&
+                            $0.annotationRevision == annotations && $0.rules == profile.rules
+                        }) {
+                            _ = try StreamStudio.save(reader, selection: range, rules: profile.rules, sourceHash: overview.sourceHash)
+                        }
+                    }
+                    if option == .noise && !results.contains(where: {
+                        PostRunAnalysis.reusable($0, overview: overview, annotations: annotations)
+                    }) {
+                        _ = try PostRunAnalysis.noise(reader, overview: overview)
                     }
                 }
                 return true

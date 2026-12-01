@@ -1,4 +1,5 @@
 """Run existing native tools only. No SDK/core installation, fetch or programming."""
+from datetime import date
 from pathlib import Path
 import hashlib,json,os,re,shutil,subprocess,sys
 source=Path(__file__).resolve().parent
@@ -9,9 +10,9 @@ for name in ['tmp','ModuleCache']:(out/name).mkdir(exist_ok=True)
 os.environ['TMPDIR']=str(out/'tmp');os.environ['CLANG_MODULE_CACHE_PATH']=str(out/'ModuleCache')
 tools={name:shutil.which(name) for name in ['clang','clang++','cmake','ninja','arm-none-eabi-gcc','avr-g++','arduino-cli']}
 sdk=os.environ.get('PICO_SDK_PATH')
-checks={'date':'2026-10-27','tool_preflight':tools,'PICO_SDK_PATH':sdk,
+checks={'date':date.today().isoformat(),'tool_preflight':tools,'PICO_SDK_PATH':sdk,
  'existing_SDK_configured':bool(sdk and (Path(sdk)/'external/pico_sdk_import.cmake').is_file()),
- 'target_compile':{b:'NOT RUN; no installed target SDK/core/toolchain available in recorded preflight' for b in ['pico','pico_w','pico2','pico2_w','uno','nano']},
+ 'target_compile':{b:'Not run by the native verification suite' for b in ['pico','pico_w','pico2','pico2_w','uno','nano']},
  'hardware_programmed':False,'hardware_tested':False,
  'scope':'Native synthetic processing, declaration-stub syntax/format and timeout control-flow simulation only; NOT MCU SDK/core/target build',
  'commands':[]}
@@ -42,8 +43,8 @@ checks['source_SHA256']={str(p.relative_to(source)):hashlib.sha256(p.read_bytes(
 checks['limitations']=['Nominal linear cascade and quantization are not actual analog component/noise/tolerance/ADC calibration tests.',
  'Qualified candidates can still contain mutually unresolved pulses, coincident disturbance or hidden upstream clipping.',
  'Long exclusion, restricted trigger windows, record rejection and blind gaps prevent an unbiased rate/exposure claim.',
- 'All six target builds, link maps/stack, timing, rails, ADC noise and bench charge/source tests remain required.']
+ 'Check target builds separately. Runtime stack, timing, rails, ADC noise and bench behavior require their own evidence.']
 checks['status']='PASS' if not failures else 'FAIL'
 (out/'Verification.json').write_text(json.dumps(checks,indent=2)+'\n')
-print('All six MCU target builds NOT RUN; no installation/download/programming performed.')
+print('This native suite does not compile MCU targets or install, download, or program firmware.')
 raise SystemExit(bool(failures))

@@ -3,10 +3,11 @@ import Foundation
 
 nonisolated struct ProjectJob: Codable, Identifiable, Sendable {
     enum Kind: String, Codable, CaseIterable, Sendable {
-        case quality, comparison, fixture, exclusions, zip, binaryZIP, csv, cleaned, averaged, binary, waveformCurve
+        case cleanRun, quality, comparison, fixture, exclusions, zip, binaryZIP, csv, cleaned, averaged, binary, waveformCurve
 
         var title: String {
             switch self {
+            case .cleanRun: "Clean Run"
             case .quality: "Quality report"
             case .comparison: "Analysis comparison"
             case .fixture: "Fixture replay"
@@ -48,6 +49,7 @@ nonisolated struct ProjectJob: Codable, Identifiable, Sendable {
         let annotations: UUID?
         let recordedReadings: UInt64
         var ranges: [ReviewRange]? = nil
+        var coverageVersion: Int? = nil
 
         static func pin(_ original: StreamRangeReader, selection: StreamSelection, validateCoverage: Bool = true) throws -> Self {
             let reader = try original.prepared()
@@ -65,27 +67,41 @@ nonisolated struct ProjectJob: Codable, Identifiable, Sendable {
             var count: UInt64 = 0
             let segments = Dictionary(uniqueKeysWithValues: run.segments.map { ($0.id, $0) })
             var selected: [UUID: ReviewRange] = [:]
+            func add(segment: UUID, first: UInt64, end: UInt64, count added: UInt64) {
+                count += added
+                selected[segment] = .init(segment: segment, first: min(first, selected[segment]?.first ?? first),
+                                          end: max(end, selected[segment]?.end ?? end))
+            }
             for summary in index {
                 try Task.checkCancellation()
                 guard let segment = segments[summary.segment] else { continue }
                 let bounds = ReviewInput.indices(selection, segment: segment, rate: run.settings.nominalRate)
                 let lo = max(bounds.lowerBound, summary.first), hi = min(bounds.upperBound, summary.end)
-                if hi > lo {
-                    count += min(UInt64(summary.readingCount), hi - lo)
-                    selected[segment.id] = .init(segment: segment.id, first: min(lo, selected[segment.id]?.first ?? lo),
-                                                 end: max(hi, selected[segment.id]?.end ?? hi))
+                guard lo < hi else { continue }
+                let wholeChunk = lo == summary.first && hi == summary.end
+                let stored = UInt64(summary.readingCount)
+                if wholeChunk || stored == summary.end - summary.first {
+                    add(segment: segment.id, first: lo, end: hi, count: wholeChunk ? stored : hi - lo)
+                } else {
+                    let chunk = try reader.store.chunk(summary, run: run)
+                    for slice in chunk.slices {
+                        let first = max(lo, slice.first)
+                        let end = min(hi, slice.first + UInt64(slice.count))
+                        if first < end { add(segment: segment.id, first: first, end: end, count: end - first) }
+                    }
                 }
             }
             guard count > 0 else { throw StreamFailure.storage("The selected range contains no saved readings.") }
             let source = digest.finalize().map { String(format: "%02x", $0) }.joined()
             return .init(run: run.id, selection: selection, source: source, profile: run.settings.profile?.id,
-                         annotations: annotations, recordedReadings: count, ranges: run.segments.compactMap { selected[$0.id] })
+                         annotations: annotations, recordedReadings: count, ranges: run.segments.compactMap { selected[$0.id] },
+                         coverageVersion: 1)
         }
 
         func verify(_ reader: StreamRangeReader) throws {
             let current = try Self.pin(reader, selection: selection)
             guard current.source == source, current.annotations == annotations, current.profile == profile,
-                  ranges == nil || current.ranges == ranges else {
+                  coverageVersion == nil || (coverageVersion == 1 && current.ranges == ranges && current.recordedReadings == recordedReadings) else {
                 throw ReviewWorkerError.stale
             }
         }
@@ -130,6 +146,11 @@ nonisolated struct ProjectJob: Codable, Identifiable, Sendable {
     var output: String?
     var timingHash: String? = nil
     var curve: CurveJobSpec? = nil
+    var cleaning: CleaningPreview? = nil
+
+    var inputRuns: Set<UUID> {
+        Set([input.run] + (fixtureInputs ?? []) + [cleaning?.control?.input.run].compactMap { $0 })
+    }
 
     var picksDestination: Bool { kind.format != nil || curve?.action == .zip || curve?.action == .csv }
     var title: String { model != nil && kind == .zip ? "Selected Range ZIP" : (curve?.action.title ?? kind.title) }
@@ -150,6 +171,7 @@ nonisolated struct ProjectJob: Codable, Identifiable, Sendable {
             && (kind == .comparison ? settings != nil && reference != nil : reference == nil)
             && (!needsDestination || picksDestination)
             && (kind == .waveformCurve ? curve?.valid == true : curve == nil)
+            && (kind == .cleanRun ? (cleaning?.eligible == true && cleaning?.policy.valid == true) : cleaning == nil)
     }
 
     static func export(_ reader: StreamRangeReader, name: String, selection: StreamSelection, format: StreamExporter.Format,
@@ -176,7 +198,7 @@ nonisolated enum ProjectJobFiles {
         guard entries.count <= 10_000 else { throw StreamFailure.storage("The Project job history exceeds its limit.") }
         return try entries.compactMap { url -> ProjectJob? in
             guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
-            var job = try StreamFiles.decoder.decode(ProjectJob.self, from: StreamFiles.read(url, limit: 32_768))
+            var job = try StreamFiles.decoder.decode(ProjectJob.self, from: StreamFiles.read(url, limit: 16_777_216))
             guard job.valid, job.project == store.identity.id, job.id == id else {
                 throw StreamFailure.storage("A job in this Project cannot be read.")
             }
@@ -193,7 +215,9 @@ nonisolated enum ProjectJobFiles {
         guard job.valid, job.project == store.identity.id else { throw ReviewWorkerError.invalid("Invalid Project job.") }
         let root = try StreamFiles.directory(folderName, in: store.folder, create: true)
         let url = root.appendingPathComponent(job.id.uuidString + ".json")
-        try StreamFiles.publish(job, at: url, replace: try StreamFiles.isPresent(url))
+        let data = try StreamFiles.encoder.encode(job)
+        guard data.count <= 16_777_216 else { throw ReviewWorkerError.limit }
+        try StreamFiles.publish(data, at: url, replace: try StreamFiles.isPresent(url))
     }
 
     static func resultFolder(_ store: StreamProjectStore, create: Bool) throws -> URL {
@@ -227,17 +251,20 @@ nonisolated enum ProjectJobFiles {
         }
         let run = try store.openRun(job.input.run)
         let reader = try StreamRangeReader(store: store, run: run).prepared()
-        let leases = try Set([run.id] + (job.fixtureInputs ?? [])).map { try ProjectReview.ReadLease(store.runDirectory($0)) }
+        let leases = try job.inputRuns.map { try ProjectReview.ReadLease(store.runDirectory($0)) }
         defer { withExtendedLifetime(leases) {} }
         func verifyInputs() throws {
             guard job.model?.current != false else { throw ReviewWorkerError.stale }
             try job.input.verify(.init(store: store, run: store.openRun(run.id)))
-            for proof in job.fixtureProofs ?? [] {
+            for proof in (job.fixtureProofs ?? []) + [job.cleaning?.control?.input].compactMap({ $0 }) {
                 try proof.verify(.init(store: store, run: store.openRun(proof.run)))
             }
         }
         try verifyInputs()
         try control.checkpoint()
+        if job.kind == .cleanRun {
+            return try ProjectCleaning.publish(job, reader: reader, checkpoint: control.checkpoint, progress: progress)
+        }
         if let format = job.kind.format {
             guard !job.needsDestination || destination != nil else { throw StreamFailure.storage("Choose an export location to retry this job.") }
             let folder = try destination ?? store.exports()

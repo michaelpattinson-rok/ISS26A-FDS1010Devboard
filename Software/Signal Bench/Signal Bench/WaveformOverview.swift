@@ -93,11 +93,11 @@ nonisolated struct WaveformOverview: Codable, Sendable {
         let bytes = try StreamFiles.read(url, limit: maxFileBytes)
         let value = try StreamFiles.decoder.decode(Self.self, from: bytes)
         let chunks = try reader.prepared().index ?? []
-        let lastBucket = Int((StreamWire.maxDuration + StreamWire.stopReserveSeconds) / tileSeconds)
+        let lastBucket = Int((StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds) / tileSeconds)
         guard (1...2).contains(value.version), value.run == reader.run.id, value.sourceChunks == chunks,
               value.sourceHash == (try digest(reader, chunks)),
               value.duration.isFinite, value.duration > 0,
-              value.duration <= StreamWire.maxDuration + StreamWire.stopReserveSeconds,
+              value.duration <= StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds,
               value.tiles.count <= lastBucket + 1, value.gaps.count <= maxGaps,
               value.minutes.count <= 121, value.unknownBoundaries.count <= reader.run.segments.count,
               value.minutes.enumerated().allSatisfy({ index, minute in
@@ -184,7 +184,7 @@ nonisolated struct WaveformOverview: Codable, Sendable {
         let chunks = reader.index ?? []
         guard reader.run.curveSource == nil, !chunks.isEmpty else { return nil }
         let duration = try reader.duration()
-        guard duration > 0, duration <= StreamWire.maxDuration + StreamWire.stopReserveSeconds else {
+        guard duration > 0, duration <= StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds else {
             throw StreamFailure.storage("The overview exceeds the supported recording duration.")
         }
         let expected = chunks.reduce(0) { $0 + UInt64($1.readingCount) }

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-#if !CURVE_SCREENS && !UNO_CHECKS
+#if !CURVE_SCREENS && !UNO_CHECKS && !STUDIO_RANGE_CHECKS
 @main
 #endif
 enum CurveChecks {

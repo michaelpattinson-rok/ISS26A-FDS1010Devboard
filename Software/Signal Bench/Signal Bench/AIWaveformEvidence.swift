@@ -119,9 +119,20 @@ nonisolated struct AIWaveformEvidence: Encodable, Sendable {
               missingReadings: missingReadings, unknownTail: unknownTail, totalsCountGroups: totalsCountGroups, evidence: evidence)
     }
 
-    func png() throws -> Data {
-        try Self.render { context in
-            Self.label("ADC waveform    •    binned overview", x: 32, y: 305, on: context, size: 18)
+    struct ProcessedBin {
+        var low: Double?
+        var high: Double?
+        mutating func add(_ value: Double) {
+            low = min(low ?? value, value)
+            high = max(high ?? value, value)
+        }
+    }
+
+    func png(processed: [ProcessedBin]? = nil) throws -> Data {
+        let displayLow = min(self.displayLow, processed?.compactMap(\.low).min() ?? self.displayLow)
+        let displayHigh = max(self.displayHigh, processed?.compactMap(\.high).max() ?? self.displayHigh)
+        return try Self.render { context in
+            Self.label(processed == nil ? "ADC waveform" : "Original and processed waveform", x: 32, y: 305, on: context, size: 18)
             let left = 62.0, bottom = 60.0, width = 552.0, height = 215.0
             context.setStrokeColor(red: 0.80, green: 0.84, blue: 0.89, alpha: 1)
             for fraction in [0.0, 0.5, 1.0] {
@@ -150,6 +161,10 @@ nonisolated struct AIWaveformEvidence: Encodable, Sendable {
                     context.setFillColor(red: 0.04, green: 0.24, blue: 0.56, alpha: 1)
                     context.fill(.init(x: x + w * 0.15, y: point(mean), width: w * 0.7, height: 2))
                 }
+                if let processed, let lo = processed[i].low, let hi = processed[i].high {
+                    context.setFillColor(red: 0.0, green: 0.40, blue: 0.24, alpha: 1)
+                    context.fill(.init(x: x + w * 0.76, y: point(lo), width: w * 0.22, height: max(2, point(hi) - point(lo))))
+                }
                 context.setFillColor(red: 0.83, green: 0.30, blue: 0.08, alpha: 1)
                 if bin.highRails > 0 { context.fill(.init(x: x, y: bottom + height + 5, width: w, height: 5)) }
                 if bin.lowRails > 0 { context.fill(.init(x: x, y: bottom - 10, width: w, height: 5)) }
@@ -164,7 +179,8 @@ nonisolated struct AIWaveformEvidence: Encodable, Sendable {
             }
             Self.label(String(format: "Elapsed %.6f to %.6f s    |    readings %llu to %llu (exclusive)",
                               nominalSeconds.lower, nominalSeconds.upper, range.first, range.end), x: 32, y: 21, on: context)
-            Self.label("Blue: min / mean / max   Orange: rails   Purple: ADC errors   Gray: coverage", x: 32, y: 5, on: context)
+            Self.label(processed == nil ? "Blue: min / mean / max   Orange: rails   Purple: ADC errors   Gray: coverage" :
+                           "Blue: original   Green: processed   Orange: rails   Purple: ADC errors   Gray: coverage", x: 32, y: 5, on: context)
         }
     }
 

@@ -11,8 +11,12 @@ xcodebuild -project "$root/Software/Signal Bench/Signal Bench.xcodeproj" \
     -derivedDataPath "$out/DerivedData" -disableAutomaticPackageResolution \
     CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS=-disable-sandbox build
 app="$out/DerivedData/Build/Products/Release/Signal Bench.app"
+sh "$root/Tools/build-mcp.sh" "$out/mcp"
+mkdir -p "$app/Contents/Helpers"
+cp "$out/mcp/signal-bench-mcp" "$app/Contents/Helpers/"
 xattr -cr "$app"
-codesign --force --sign - --entitlements \
+codesign --force --sign - --options runtime "$app/Contents/Helpers/signal-bench-mcp"
+codesign --force --sign - --options runtime --entitlements \
     "$root/Software/Signal Bench/Signal Bench/Signal Bench.entitlements" "$app"
 codesign --verify --deep --strict "$app"
 printf '%s\n' "$app"

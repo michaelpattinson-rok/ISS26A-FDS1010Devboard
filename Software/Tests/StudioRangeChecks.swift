@@ -8,12 +8,15 @@ func check(_ condition: Bool, _ message: String) throws {
     guard condition else { throw RangeCheckFailure(message: message) }
 }
 
-#if !REVIEW_WORKER_TESTING
+#if !REVIEW_WORKER_TESTING || STUDIO_RANGE_CHECKS
 @main
 #endif
 enum StudioRangeChecks {
     static func main() async throws {
         let arguments = CommandLine.arguments
+        guard arguments.count == 2 || arguments.count == 4 else {
+            throw RangeCheckFailure(message: "Specify a working directory and optionally a historical session and report path.")
+        }
         let root = URL(fileURLWithPath: arguments[1])
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let project = try StreamProjectStore.create(named: "Range review validation", in: root)
@@ -119,17 +122,20 @@ enum StudioRangeChecks {
         let fastResult = try StudioRangeReview.analyze(fast, config: fastConfig)
         let elapsed = Date().timeIntervalSince(start)
         try check(fastResult.quality.samples == 15_000_000 && fastResult.spectra.first?.sampleRate == 500_000, "30 seconds at 500 kS/s")
-        let evidence = try electronics(project, history: URL(fileURLWithPath: arguments[2]))
-        var usage = rusage()
-        let residentBytes = getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : 0
-        let report: [String: Any] = ["synthetic500kSamples": fastResult.quality.samples, "synthetic500kAnalysisSeconds": elapsed,
-                                     "syntheticRateExposureValid": fastResult.quality.rate_exposure_valid,
-                                     "validationProcessPeakRSSBytes": residentBytes,
-                                     "chunkIndependence": true, "knownAndUnknownGaps": true, "separateSegmentRates": true, "cancelledReadAndSave": true,
-                                     "nearThresholdAndTileBoundary": true, "measuredElectronics": evidence]
-        try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-            .write(to: URL(fileURLWithPath: arguments[3]))
-        print("PASS range, file boundaries, coverage, export, cancellation, raw hashes, 500 kS/s and measured electronics replay")
+        print("PASS Studio range, chunk boundaries, coverage, export, cancellation, raw hashes, and 30 seconds at 500 kS/s")
+        if arguments.count == 4 {
+            let evidence = try electronics(project, history: URL(fileURLWithPath: arguments[2]))
+            var usage = rusage()
+            let residentBytes = getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : 0
+            let report: [String: Any] = ["synthetic500kSamples": fastResult.quality.samples, "synthetic500kAnalysisSeconds": elapsed,
+                                         "syntheticRateExposureValid": fastResult.quality.rate_exposure_valid,
+                                         "validationProcessPeakRSSBytes": residentBytes,
+                                         "chunkIndependence": true, "knownAndUnknownGaps": true, "separateSegmentRates": true, "cancelledReadAndSave": true,
+                                         "nearThresholdAndTileBoundary": true, "measuredElectronics": evidence]
+            try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+                .write(to: URL(fileURLWithPath: arguments[3]))
+            print("PASS Studio replay of 154 archived electronics windows with unchanged hashes")
+        }
     }
 
     static func checkAveraging(_ project: StreamProjectStore, folder: URL) throws {

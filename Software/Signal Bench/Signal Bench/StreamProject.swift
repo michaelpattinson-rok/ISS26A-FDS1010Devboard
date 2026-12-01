@@ -78,7 +78,9 @@ nonisolated struct StreamRunSettings: Codable, Equatable, Sendable {
     var mainsHum: MainsHumCapture? = nil
     var unoCandidates: UnoCandidateSettings? = nil
     var startupDelaySeconds: Int? = nil
-    var allowsLiveDurationEdit: Bool { usesStartupDelay && prerunPlan == nil }
+    var unoCardRecording: Bool? = nil
+    var sampleBoundary: UInt64 { unoCardRecording == true ? StreamWire.maxCardSampleBoundary : StreamWire.maxUSBSampleBoundary }
+    var allowsLiveDurationEdit: Bool { unoCardRecording != true && usesStartupDelay && prerunPlan == nil }
     var usesStartupDelay: Bool { mode != .calibration && purpose == nil && bench == nil && mainsHum == nil }
     var board: AcquisitionBoard { acquisitionBoard ?? .picoW }
     var factor: Int { picoAveraging?.count ?? 1 }
@@ -97,7 +99,11 @@ nonisolated struct StreamRunSettings: Codable, Equatable, Sendable {
         return "\(nominalRate.formatted()) samples/s requested"
     }
     var valid: Bool {
-        StreamWire.customRates.contains(nominalRate) && (1...StreamWire.maxDuration).contains(duration) && (0...2).contains(channel)
+        StreamWire.customRates.contains(nominalRate) && (1...(unoCardRecording == true ? StreamWire.maxStoredDuration : StreamWire.maxDuration)).contains(duration) && (0...2).contains(channel)
+        && (unoCardRecording != true || (board == .unoR4 && mode == .main && nominalRate == 100_000 && channel == 0
+            && duration >= 60 && duration == duration.rounded(.down) && purpose == nil && profile == nil
+            && prerun == nil && prerunPlan == nil && bench == nil && unoCandidates == nil
+            && adcAveraging == nil && picoAveraging == nil && startupDelaySeconds == nil))
         && (startupDelaySeconds.map { usesStartupDelay && StreamStartupDelay.supported.contains($0) } ?? true)
         && (unoCandidates.map { $0.valid && board == .unoR4 && nominalRate == 100_000 && channel == 0 &&
             picoAveraging == nil && adcAveraging == nil && [.main, .manual, .diagnosis].contains(mode) } ?? true)
@@ -253,6 +259,8 @@ nonisolated struct StreamRun: Codable, Equatable, Identifiable, Sendable {
     var segments: [StreamRunSegment] = []
     var rate_exposure_valid = 0
     var picoCardOrigin: PicoCardImport.Origin? = nil
+    var unoCardOrigin: PicoCardImport.Origin? = nil
+    var cardOrigin: PicoCardImport.Origin? { unoCardOrigin ?? picoCardOrigin }
     var curveSource: UUID? = nil
     var primaryCurve: UUID? = nil
     var prerunReport: CalibratedPrerun.Report? = nil
@@ -611,7 +619,8 @@ nonisolated struct StreamProjectStore: Sendable {
               run.prerunReport.map({ $0.matches(run) }) ?? true,
               run.linkedPreruns.allSatisfy({ $0.valid && $0.run != id }),
               Set(run.linkedPreruns.map(\.run)).count == run.linkedPreruns.count,
-              run.rate_exposure_valid == 0, run.settings.valid, run.segments.count <= 1_000, run.validDurationHistory,
+              run.rate_exposure_valid == 0, run.settings.valid,
+              run.unoCardOrigin == nil || run.settings.unoCardRecording == true && run.picoCardOrigin == nil, run.segments.count <= 1_000, run.validDurationHistory,
               (try? SessionStore.projectName(run.name)) == run.name, (try? checkedDescription(run.description)) == run.description,
               Set(run.segments.map(\.id)).count == run.segments.count,
               run.segments.allSatisfy({
@@ -619,7 +628,7 @@ nonisolated struct StreamProjectStore: Sendable {
                   && $0.picoAveraging == run.settings.picoAveraging && $0.board == run.settings.board
                   && ($0.prerun.map { $0.valid && $0.run != id && run.settings.purpose == nil &&
                        (run.settings.mode == .calibrated || run.settings.mode == .main) } ?? true)
-                  && $0.accountedSamples <= StreamWire.maxSampleBoundary / $0.factor && $0.knownLoss <= $0.accountedSamples
+                  && $0.accountedSamples <= run.settings.sampleBoundary / $0.factor && $0.knownLoss <= $0.accountedSamples
                   && ($0.startup?.valid(factor: $0.factor) ?? true)
                   && ($0.manualQuality?.fits(savedSamples: $0.savedSamples) ?? true)
                   && ($0.firstDeviceUS ?? 0) <= StreamWire.maxDeviceTimeUS && ($0.finalDeviceUS ?? 0) <= StreamWire.maxDeviceTimeUS
@@ -788,7 +797,7 @@ nonisolated final class StreamRunWriter: @unchecked Sendable {
     var segmentDuration: Double { max(0, run.settings.duration - run.segments[segmentIndex].timelineStart) }
 
     init(store: StreamProjectStore, run: StreamRun, stream: UInt64, firmware: String? = nil,
-         continuationPrerun: CalibratedPrerun.Link? = nil) throws {
+         continuationPrerun: CalibratedPrerun.Link? = nil, importedSampleCount: UInt64? = nil) throws {
         guard run.curveSource == nil else { throw StreamFailure.storage("Curve runs are saved for diagnostic review.") }
         try store.verify()
         self.store = store
@@ -822,7 +831,17 @@ nonisolated final class StreamRunWriter: @unchecked Sendable {
         guard run.settings.duration > timeline else {
             throw StreamFailure.storage("The requested duration is already accounted for. Create a new run to record again.")
         }
-        try RecordingEstimate.requireSpace(for: run.settings, seconds: run.settings.duration - timeline, in: store.folder)
+        let spaceSeconds: Double
+        if let importedSampleCount {
+            guard run.settings.unoCardRecording == true, run.segments.isEmpty, importedSampleCount > 0,
+                  importedSampleCount <= UInt64(run.settings.duration * Double(run.settings.nominalRate)) else {
+                throw StreamFailure.storage("The verified card sample count is invalid.")
+            }
+            spaceSeconds = Double(importedSampleCount) / Double(run.settings.nominalRate)
+        } else {
+            spaceSeconds = run.settings.duration - timeline
+        }
+        try RecordingEstimate.requireSpace(for: run.settings, seconds: spaceSeconds, in: store.folder)
         var segment = StreamRunSegment(stream: stream, timelineStart: timeline, firmware: firmware,
                                        picoAveraging: run.settings.picoAveraging, acquisitionBoard: run.settings.acquisitionBoard)
         segment.prerun = run.segments.isEmpty ? run.settings.prerun ?? continuationPrerun : continuationPrerun

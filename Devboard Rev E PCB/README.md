@@ -13,7 +13,7 @@ Use the [assembly guide](../Docs/Assembly%20and%20Use.pdf) and [component guide]
 | J3 | GND, 3V3, VMID, CSA, GAIN, SHP. |
 | J4 | Open for LOW gain. Fit the shunt for HIGH. |
 
-Switch off power before changing wiring or the J4 jumper. On the original Pico W, connect J2 to physical pins 33 (AGND), 36 (3V3 OUT) and 31 (GP26/ADC0). On the Uno R4 Minima, use A0 and an external 3.3 V regulator with a shared ground. Leave Uno 5 V and VIN disconnected from the Devboard. Use optional Pico GP27 and GP28 or Uno A1 and A2 for probes. Declare the wiring in Diagnosis and sample one analog channel at a time. [Pico wiring](../Pico%20W%20to%20Devboard%20E.1%20Wiring.png) · [Uno wiring](../Arduino%20UNO%20R4%20Minima%20to%20Rev%20E.1%20Wiring.png)
+Switch off power before changing wiring or the J4 jumper. On the original Pico W, connect J2 to physical pins 33 (AGND), 36 (3V3 OUT) and 31 (GP26/ADC0). On the Uno R4 Minima, connect J2.1 to GND, J2.2 to the Uno 3V3 output and J2.3 to A0. Use optional Pico GP27 and GP28 or Uno A1 for probes with the current firmware. Uno A2 and A3 serve the joystick. Declare the wiring in Diagnosis and sample one analog channel at a time. [Pico wiring](../Pico%20W%20to%20Devboard%20E.1%20Wiring.png) · [Uno wiring](../Arduino%20UNO%20R4%20Minima%20Devboard%20and%20microSD%20Wiring.png)
 
 For the first power check, measure 3.3 V and about 1.65 V at J3.2 and J3.3 relative to J3.1. With a stable dark input, CSA, GAIN and SHP should sit near VMID. Start recording a known input at 100,000 samples/s and 1×. Check for pickup, leakage and clipping.
 

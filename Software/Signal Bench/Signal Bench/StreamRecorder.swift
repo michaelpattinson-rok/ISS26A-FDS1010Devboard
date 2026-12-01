@@ -218,6 +218,10 @@ nonisolated enum StreamRecorderEvent: Sendable {
     case streamCapabilities(averaging: Bool)
     case deviceCandidates(Bool)
     case sdCapabilities(mask: UInt32, state: String?)
+    case headlessAvailable(Bool)
+    case headlessStatus(UnoHeadlessStatus)
+    case headlessRequest(Bool)
+    case headlessError(String)
     case connecting
     case connected(streaming: Bool, firmware: String, pending: Bool, rates: Set<Int>, diagnosticChannels: Set<Int>, customRates: Bool)
     case disconnected(String)
@@ -254,6 +258,25 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
     private var negotiatedCandidates = false
     private var handshakeAt: UInt64 = 0
     private var headerText = Data()
+    private var headless = false
+    private var headlessStatus: UnoHeadlessStatus?
+    private var headlessSequence: UInt32 = 0
+    private var headlessRequest: HeadlessRequest?
+    private var nextHeadlessPoll: UInt64 = 0
+    private enum HeadlessAction {
+        case status, duration(Int), clock(UInt32), arm(UInt64), format(UInt32)
+
+        var isStatus: Bool {
+            if case .status = self { return true }
+            return false
+        }
+    }
+    private struct HeadlessRequest {
+        let id: UInt32
+        let action: HeadlessAction
+        let started: UInt64
+        let showsProgress: Bool
+    }
     private var output: [Data] = []
     private var outputOffset = 0
     private var active: Active?
@@ -397,6 +420,19 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
                 self.event(.finished(run, issue: "Connect the streaming firmware before recording."))
                 return
             }
+            if self.headlessStatus?.state.busy == true {
+                self.event(.finished(run, issue: "Wait for the Uno card operation to finish."))
+                return
+            }
+            if let request = self.headlessRequest {
+                if request.action.isStatus {
+                    self.headlessRequest = nil
+                    if request.showsProgress { self.event(.headlessRequest(false)) }
+                } else {
+                    self.event(.finished(run, issue: "Wait for the Uno card operation to finish."))
+                    return
+                }
+            }
             let settings = run.settings
             guard settings.board == self.board else {
                 self.event(.finished(run, issue: "The connected board does not match this run."))
@@ -440,6 +476,16 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
                         guard self.connected, self.streaming, !self.sleeping, self.portGeneration == generation else {
                             self.finish(active, issue: "USB disconnected before recording started.")
                             return
+                        }
+                        if self.headless && !self.headerText.isEmpty {
+                            // An idle status reply can straddle the switch to stream parsing.
+                            let prefix = self.headerText
+                            self.headerText.removeAll(keepingCapacity: true)
+                            do { _ = try active.parser.append(prefix) }
+                            catch {
+                                self.finish(active, issue: error.localizedDescription)
+                                return
+                            }
                         }
                         let settings = run.settings
                         let packing: String
@@ -625,6 +671,95 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
         }
     }
 
+    func refreshHeadless() {
+        queue.async { [self] in requestHeadless(.status) }
+    }
+
+    func setHeadlessDuration(_ seconds: Int) {
+        guard (60...86_400).contains(seconds) else { return }
+        queue.async { [self] in requestHeadless(.duration(seconds)) }
+    }
+
+    func syncHeadlessClock() {
+        let seconds = Date().timeIntervalSince1970
+        guard (946_684_800...4_102_444_799).contains(seconds) else { return }
+        queue.async { [self] in requestHeadless(.clock(UInt32(seconds))) }
+    }
+
+    func formatHeadlessCard(_ card: UInt64) {
+        guard card != 0 else { return }
+        queue.async { [self] in
+            guard headlessStatus?.cardID == card, headlessStatus?.state.busy != true else {
+                event(.headlessError("The selected card changed. Check its identity again."))
+                return
+            }
+            requestHeadless(.arm(card))
+        }
+    }
+
+    private func requestHeadless(_ action: HeadlessAction) {
+        guard headless, connected, active == nil, !openingRun, !sleeping else {
+            if !action.isStatus { event(.headlessError("Connect an idle Uno before changing card settings.")) }
+            return
+        }
+        if let pending = headlessRequest {
+            if action.isStatus { return }
+            if !pending.action.isStatus {
+                event(.headlessError("Wait for the current Uno request to finish."))
+                return
+            }
+            // The earlier poll may still reply. Match replies by request ID.
+        }
+        let command: String
+        switch action {
+        case .status: command = "STATUS"
+        case .duration(let seconds): command = "DURATION \(seconds)"
+        case .clock(let seconds): command = "CLOCK \(seconds)"
+        case .arm(let card): command = "ARM " + String(card, radix: 16)
+        case .format(let ticket): command = "FORMAT " + String(ticket, radix: 16)
+        }
+        headlessSequence &+= 1
+        let id = headlessSequence
+        let showsProgress = !action.isStatus || headlessStatus == nil
+        headlessRequest = .init(id: id, action: action, started: now, showsProgress: showsProgress)
+        if showsProgress { event(.headlessRequest(true)) }
+        enqueue(Data("SB1 HEADLESS \(String(id, radix: 16)) \(command)\n".utf8))
+    }
+
+    private func receiveHeadless(_ data: Data) {
+        guard headless else { return }
+        guard headerText.count + data.count <= 4096 else { headerText.removeAll(); return }
+        headerText.append(data)
+        while let newline = headerText.firstIndex(of: 10) {
+            let line = String(decoding: headerText[..<newline], as: UTF8.self)
+            headerText.removeSubrange(...newline)
+            guard let status = UnoHeadlessStatus(line), let request = headlessRequest, status.request == request.id else { continue }
+            headlessRequest = nil
+            headlessStatus = status
+            event(.headlessStatus(status))
+            if case .arm(let card) = request.action, status.result == "ok" {
+                if status.cardID == card, status.ticket != 0, !status.state.busy {
+                    requestHeadless(.format(status.ticket))
+                    continue
+                }
+                event(.headlessError("The Uno did not confirm the selected card. Refresh card status before formatting."))
+            }
+            if request.showsProgress { event(.headlessRequest(false)) }
+            if status.result != "ok" && status.result != "accepted" {
+                let message: String
+                switch status.result {
+                case "busy": message = "Wait for the Uno card operation to finish."
+                case "card_changed", "expired": message = "The card changed or the format confirmation expired."
+                case "duration_error": message = "The Uno could not save the duration."
+                case "clock_error": message = "The Uno could not set the clock."
+                default: message = "The Uno declined the card request."
+                }
+                event(.headlessError(message))
+            }
+            nextHeadlessPoll = status.state.busy ? now + 3_000_000_000 : 0
+        }
+    }
+
     private func closePort() {
         portGeneration = UUID()
         input?.cancel()
@@ -646,6 +781,10 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
         outputOffset = 0
         headerText.removeAll(keepingCapacity: true)
         discoveredFirmware = nil
+        headless = false
+        headlessStatus = nil
+        headlessRequest = nil
+        nextHeadlessPoll = 0
     }
 
     private func enqueue(_ message: Data) {
@@ -679,6 +818,22 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
         let now = self.now
         if !connected, fd >= 0, now - handshakeAt >= 4_000_000_000 {
             lost("The device did not answer the Signal Bench identity probe.")
+        }
+        if headless, connected, active == nil, !openingRun, !sleeping {
+            if let request = headlessRequest, now - request.started >= 6_000_000_000 {
+                headlessRequest = nil
+                if request.showsProgress { event(.headlessRequest(false)) }
+                if !request.action.isStatus {
+                    event(.headlessError("The Uno did not confirm the request. Check the OLED and refresh card status."))
+                } else if headlessStatus == nil {
+                    event(.headlessError("The Uno did not answer the status request. Check the USB connection."))
+                }
+                nextHeadlessPoll = now + 3_000_000_000
+            }
+            if headlessRequest == nil, nextHeadlessPoll != 0, now >= nextHeadlessPoll {
+                nextHeadlessPoll = 0
+                requestHeadless(.status)
+            }
         }
         guard let active, !active.finishing else { return }
         if let stopAt = active.stopAt {
@@ -731,6 +886,8 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
                     active.parserFailed = true
                     requestStop(active, issue: error.localizedDescription)
                 }
+            } else if connected {
+                receiveHeadless(data)
             } else {
                 receiveIdentity(data)
             }
@@ -784,8 +941,11 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
                 negotiatedAveraging = board == .picoW
                     ? negotiatedTiming && dictionary["avg_stream"] == "1"
                     : dictionary["avg14"] == "1" && dictionary["uno_range"] == "10000-250000"
-                negotiatedSDMask = dictionary["sd_record"] == "1"
-                    ? (dictionary["reserved_gpio"].flatMap { UInt32($0, radix: 16) } ?? 0x003f0000) | 0x003f0000 : 0
+                headless = board == .unoR4 && dictionary["headless"] == "1"
+                let advertisedMask = dictionary["reserved_gpio"].flatMap { UInt32($0, radix: 16) } ?? 0
+                let unoReserved: UInt32 = (1 << 7) | (15 << 10) | (3 << 18)
+                negotiatedSDMask = board == .picoW && dictionary["sd_record"] == "1"
+                    ? advertisedMask | 0x003f0000 : (headless ? advertisedMask | unoReserved : 0)
                 discoveredFirmware = firmware
             } else if line.hasPrefix("SB1 STATUS "), let firmware = discoveredFirmware {
                 let fields = SBRecordAssembler.fields(line.split(whereSeparator: \.isWhitespace).dropFirst(2))
@@ -793,11 +953,13 @@ nonisolated final class StreamRecorder: @unchecked Sendable {
                 connected = true
                 streaming = streaming && (pending == "-" || pending == "0")
                 event(.sdCapabilities(mask: negotiatedSDMask, state: fields["sd_state"]))
+                event(.headlessAvailable(headless))
                 event(.deviceCandidates(streaming && negotiatedCandidates))
                 event(.streamCapabilities(averaging: streaming && negotiatedAveraging))
                 event(.connected(streaming: streaming, firmware: firmware, pending: pending != "-" && pending != "0",
                                  rates: streaming ? negotiatedRates : [], diagnosticChannels: streaming ? negotiatedChannels : [],
                                  customRates: streaming && negotiatedCustomRates))
+                if headless { requestHeadless(.status) }
                 return
             }
         }

@@ -94,13 +94,19 @@ struct ProjectJobsView: View {
             if job.state == .running || job.state == .paused {
                 ProgressView(value: job.progress)
                 if job.state == .paused {
-                    Text("Recording has priority. The job resumes when recording finishes.").foregroundStyle(.secondary)
+                    Text(bench.operatorPausedJob == job.id ? "Paused" : "Recording has priority. The job resumes when recording finishes.")
+                        .foregroundStyle(.secondary)
                 }
             }
             if let message = job.message {
                 Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
+                if job.kind == .cleanRun && job.state == .running {
+                    Button("Pause") { bench.pauseCleaningJob(job.id) }
+                } else if bench.operatorPausedJob == job.id {
+                    Button("Resume") { bench.resumeCleaningJob(job.id) }.disabled(bench.busy)
+                }
                 if job.state.unfinished { Button("Cancel") { bench.cancelJob(job.id) } }
                 if job.state.retryable {
                     Button("Retry") {
@@ -214,6 +220,7 @@ struct JobExclusionsReview: View {
                     let input = reader
                     bench.perform("Undoing exclusions") { try RunAnnotations.undo(input, revision: appliedRevision) } completion: { _ in
                         self.appliedRevision = nil
+                        bench.exclusionsDidChange(for: input)
                         selected.removeAll()
                     }
                 }.disabled(bench.busy)
@@ -250,6 +257,9 @@ struct JobExclusionsReview: View {
             guard !changes.isEmpty else { throw StreamFailure.storage("No new intervals are selected.") }
             revision.masks.append(contentsOf: changes)
             return try RunAnnotations.save(revision, reader: input, replacing: proposal.input.annotations)
-        } completion: { revision in appliedRevision = revision.id }
+        } completion: { revision in
+            appliedRevision = revision.id
+            bench.exclusionsDidChange(for: input)
+        }
     }
 }

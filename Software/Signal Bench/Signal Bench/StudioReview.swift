@@ -256,7 +256,7 @@ nonisolated enum StudioReview {
 
     static func analyze(_ input: ReviewInput, settings: ReviewSettings, manual: [ReviewInterval],
                         approved: [ReviewInterval] = [], decisionLimit: Int = 4096, markSelectionEdges: Bool = true, includePulses: Bool = true, ownedIndices: Range<UInt64>? = nil,
-                        trace: ((UInt64, UInt16, Double?, Bool, Bool) -> Void)? = nil) throws -> ReviewResult {
+                        trace: ((UInt64, UInt16, Double?, Bool, Bool) throws -> Void)? = nil) throws -> ReviewResult {
         guard settings.valid, manual.count <= 256, StreamWire.customRates.contains(input.run.settings.nominalRate) else {
             throw StreamFailure.storage("Check the filter, pulse and exclusion settings.")
         }
@@ -441,7 +441,7 @@ nonisolated enum StudioReview {
             for i in selectedOffsets {
                 if let trace {
                     let processed = !processedMask[i] && display[i].isFinite ? display[i] : nil
-                    trace(span.first + UInt64(i), span.words[i], processed, mask[i], !mask[i] && processedMask[i])
+                    try trace(span.first + UInt64(i), span.words[i], processed, mask[i], !mask[i] && processedMask[i])
                     continue
                 }
                 let b = bin(time(span.first + UInt64(i)))
