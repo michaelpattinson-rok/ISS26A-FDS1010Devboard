@@ -31,7 +31,7 @@ struct CurveWaveformPane: View {
                 HStack { controls }
                 VStack(alignment: .leading, spacing: 8) { controls }
             }
-            RunWaveformViewfinder(bounds: bounds, plot: overview, displayed: plot?.selection,
+            RunWaveformViewfinder(bounds: bounds, board: reader.run.settings.board, plot: overview, displayed: plot?.selection,
                 requested: loading && plot?.selection != selection ? selection : nil, move: move, navigate: navigate)
             WaveformZoomControl(bounds: bounds, selection: selection, minimum: 2 / rate,
                 change: { resize($0, center: center) }, home: home)
@@ -163,7 +163,7 @@ struct CurveWaveformPane: View {
         return StreamWaveform(columns: bins.map { bin in
             guard !hasPoints, let values = bin.range, trace != .error else { return nil }
             return UInt16(max(0, floor(values.lowerBound)))...UInt16(min(Double(reader.run.settings.board.maxCode), ceil(values.upperBound)))
-        }, breaks: plot.breaks + reader.manifest.unknownBoundaries, selection: visible, height: height.points, xAxis: true,
+        }, breaks: plot.breaks + reader.manifest.unknownBoundaries, selection: visible, height: height.points, xAxis: true, board: reader.run.settings.board,
            maskedTimes: masks, faults: bins.map(\.invalid), rails: bins.map(\.clipped),
            home: home, gaps: gaps.filter { $0.lower < visible.upper && $0.upper > visible.lower },
            style: .trace, cursorTimes: cursors.map(\.time), navigate: navigate,

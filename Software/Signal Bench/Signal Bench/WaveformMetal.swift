@@ -28,6 +28,11 @@ nonisolated final class WaveformMetal: @unchecked Sendable {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
+    static func pointSize(_ count: Int) -> Float {
+        if count < 4_000 { return 4 }
+        return count < 100_000 ? 2 : 1
+    }
+
     func encode(_ command: MTLCommandBuffer, pass: MTLRenderPassDescriptor, buffer: MTLBuffer, count: Int,
                 range: ClosedRange<Double>, size: Float, color: SIMD4<Float>) -> Bool {
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
@@ -95,7 +100,7 @@ actor WaveformRasterWorker {
         attachment.storeAction = .store
         attachment.clearColor = MTLClearColorMake(0, 0, 0, 0)
         guard renderer.encode(command, pass: pass, buffer: buffer, count: dots.values.count, range: range,
-                              size: dots.values.count < 4_000 ? 4 : 2, color: color) else {
+                              size: WaveformMetal.pointSize(dots.values.count), color: color) else {
             throw CocoaError(.featureUnsupported)
         }
         let error: String? = await withCheckedContinuation { continuation in
@@ -191,7 +196,8 @@ struct MetalWaveformLayer: View {
     private var tint: SIMD4<Float> {
         if let customTint { return customTint }
         let color = NSColor.controlAccentColor.usingColorSpace(.deviceRGB) ?? .systemBlue
-        return .init(Float(color.redComponent), Float(color.greenComponent), Float(color.blueComponent), 0.72)
+        return .init(Float(color.redComponent), Float(color.greenComponent), Float(color.blueComponent),
+                     dots.values.count >= 100_000 ? 0.28 : 0.72)
     }
 
     private func startDrawing() {

@@ -27,8 +27,10 @@ import Foundation
         try CurveChecks.require(try PicoCardImport.publish(preview, in: project, wiring: .unknown, approximateStart: nil) == id,
                                 "Repeat import deduplicates by identity and hash")
         let reader = try StreamRangeReader(store: project, run: run).prepared()
-        try CurveChecks.require(run.cardOrigin?.recordedStart != nil && run.cardOrigin?.firmware == "1.6.5",
-                                "Record the device time and firmware")
+        let versionFile = file.deletingLastPathComponent().appendingPathComponent("FWVER.TXT")
+        let deviceFirmware = try String(contentsOf: versionFile, encoding: .utf8)
+        try CurveChecks.require(!deviceFirmware.isEmpty && run.cardOrigin?.recordedStart != nil &&
+                                run.cardOrigin?.firmware == deviceFirmware, "Record the device time and firmware")
         let annotations = try RunAnnotations.read(reader)
         try CurveChecks.require(annotations?.flags.count == 1 && (annotations?.flags[0].sample ?? 99999) < 4096,
                                 "Restore the sampled Uno flag")
@@ -222,6 +224,11 @@ import Foundation
         var read = 0
         try prepared.visit(selection) { read += $0.words.count }
         try CurveChecks.require(read > 0, "Playback can read data past the former position limit")
+        let builtOverview = try WaveformOverview.build(prepared, resume: true)
+        let reopenedOverview = try WaveformOverview.read(prepared)
+        try CurveChecks.require(builtOverview?.minutes.count == 1440 && reopenedOverview?.minutes.count == 1440 &&
+                                reopenedOverview?.minutes.reduce(UInt64(0), { $0 + $1.samples }) == 1024,
+                                "A sparse 24-hour waveform overview reopens with the original coverage")
         let valid = UnoHeadlessStatus("SB1 HEADLESS id=00000001 state=ready result=ok seconds=3600 cid=000000000000002a bytes=8000 used=1000 saved=0 ticket=00000000 mounted=1 stack=3000")
         try CurveChecks.require(valid?.cardID == 42 && valid?.state == .ready, "Headless status parsing")
         var live = StreamParser(board: .unoR4)

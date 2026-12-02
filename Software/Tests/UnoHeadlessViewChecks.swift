@@ -5,15 +5,38 @@ import SwiftUI
 
 @main
 struct UnoHeadlessViewChecks {
-    @MainActor static func main() async throws {
-        _ = NSApplication.shared
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do {
+                try await run()
+                Darwin.exit(EXIT_SUCCESS)
+            } catch {
+                FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+                Darwin.exit(EXIT_FAILURE)
+            }
+        }
+        app.run()
+    }
+
+    @MainActor private static func run() async throws {
         try await checkHeadlessTransport()
         let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let fixture = output.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: fixture) }
         let project = try StreamProjectStore.create(named: "Headless layout checks", in: fixture)
+        try await checkSavedUnoOverview(in: project, output: output)
+        try await checkExactMetalDots(output: output)
         let bench = StreamingBench()
+        precondition(bench.board == .unoR4)
+        precondition(bench.ports.allSatisfy { bench.boardHints[$0] == nil || bench.boardHints[$0] == .unoR4 })
+        bench.selectBoard(.picoW)
+        precondition(bench.board == .picoW)
+        bench.selectBoard(.unoR4)
+        precondition(bench.board == .unoR4)
+        print("PASS: a fresh app model selects Uno and can switch to Pico.")
         bench.project = project
         bench.page = .manual
         bench.page = .headless
@@ -64,6 +87,133 @@ struct UnoHeadlessViewChecks {
         try await capture(PicoCardImportSheet(request: request) { _, _, _ in }.frame(width: 555, height: 460)
             .background(Color(nsColor: NSColor(srgbRed: 0.97, green: 0.97, blue: 0.97, alpha: 1)))
             .environment(\.colorScheme, .light), in: sheet, output: output, name: "Card Import Selection")
+    }
+
+    @MainActor private static func checkExactMetalDots(output: URL) async throws {
+        guard let metal = WaveformMetal.shared else {
+            print("SKIP: Metal unavailable for exact waveform test")
+            return
+        }
+        let count = 1_250_000
+        let rate = 250_000.0
+        let clock = ContinuousClock()
+        precondition(WaveformDots.isExactWindow(5, density: 100))
+        precondition(!WaveformDots.isExactWindow(5.01, density: 100))
+        precondition(!WaveformDots.isExactWindow(5, density: 99))
+        let bounds = StreamSelection(lower: 15, upper: 20)
+        let first = UInt64(bounds.lower * rate)
+        var frames: [FlagFrame] = []
+        for offset in stride(from: 0, to: count, by: 1024) {
+            var payload = Data()
+            for i in offset..<min(count, offset + 1024) {
+                let t = Double(i) / rate
+                let pulse = 1200 * exp(-pow((t - 2.5) / 0.025, 2))
+                let baseline = 5650 + 180 * sin(30 * t) + Double(i % 31) - 15
+                StreamWire.put(UInt16((baseline + pulse).rounded()), into: &payload)
+            }
+            frames.append(.init(first: first + UInt64(offset), receivedAt: 0, words: payload, board: .unoR4))
+        }
+        let capture = FrozenFlagWaveform(segment: UUID(), stream: 8, rate: rate, timelineStart: 0,
+                                         click: .now, first: first, end: first + UInt64(count), frames: frames,
+                                         recordingBoard: .unoR4)
+        let raster = WaveformRasterWorker()
+        for index in 1...3 {
+            let started = clock.now
+            let plot = try capture.plot(bounds, dotPercent: 100)
+            guard let dots = plot.dots, dots.isExact(in: 5), dots.values.count == count,
+                  dots.values.first?.x == 0, let end = dots.values.last?.x, end > 0.999 && end < 1 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let prepared = clock.now
+            let image = try await raster.image(renderer: metal, dots: dots, range: 5350...7100,
+                                               width: 1600, height: 450, color: .init(0.13, 0.51, 0.95, 0.28))
+            let finished = clock.now
+            if index == 1 {
+                let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                try png?.write(to: output.appendingPathComponent("Exact Metal Dots.png"))
+            }
+            print("Metal \(metal.device.name), frame \(index), \(count) dots: prepare \(prepared - started), draw/readback \(finished - prepared), total \(finished - started)")
+        }
+        var presented: UUID?
+        var displayFailed = false
+        func chart(_ dots: WaveformDots) -> some View {
+            StreamWaveform(columns: [5350...7100], breaks: [], selection: bounds, height: 225, xAxis: true, board: .unoR4,
+                           style: .points, dots: dots,
+                           onDotPresentation: { id, _ in presented = id })
+                .frame(width: 800)
+        }
+        let initial = try capture.plot(bounds, dotPercent: 100)
+        guard let firstDots = initial.dots else { throw CocoaError(.fileReadCorruptFile) }
+        let host = NSHostingView(rootView: chart(firstDots))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 225), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        for index in 1...3 {
+            let started = clock.now
+            guard let dots = try capture.plot(bounds, dotPercent: 100).dots else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            host.rootView = chart(dots)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let deadline = started + .seconds(1)
+            while presented != dots.id, clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            if presented != dots.id { displayFailed = true; break }
+            print("SwiftUI frame \(index): \(clock.now - started) including preparation")
+            try await clock.sleep(until: deadline)
+        }
+        if displayFailed {
+            throw StreamFailure.storage("The full Metal raster did not reach the SwiftUI waveform within one second.")
+        }
+        let zoom = try capture.plot(.init(lower: 17.5, upper: 17.501), dotPercent: 100)
+        precondition(zoom.dots?.values.count == 250 && zoom.dots?.isExact(in: 0.001) == true)
+    }
+
+    @MainActor private static func checkSavedUnoOverview(in project: StreamProjectStore, output: URL) async throws {
+        let rate = 250_000
+        let settings = StreamRunSettings(mode: .main, nominalRate: rate, duration: 1, acquisitionBoard: .unoR4)
+        let run = try project.makeRun(name: "Uno waveform", description: "14 bit waveform above the Pico ADC range.", settings: settings)
+        let writer = try StreamRunWriter(store: project, run: run, stream: 4, firmware: "1.6.3")
+        var accounting = StreamAccounting(stream: 4, channel: 0, rate: rate, board: .unoR4)
+        func send(_ frame: StreamFrame) throws {
+            try accounting.accept(frame)
+            try writer.append(frame)
+        }
+        var clock = Data()
+        StreamWire.put(StreamWire.adcClock, into: &clock)
+        StreamWire.put(StreamWire.adcClock / UInt32(rate), into: &clock)
+        try send(.init(kind: .start, sequence: 0, stream: 4, boot: 5, index: 0, timeUS: 1_000_000,
+                       count: 0, auxiliary: UInt32(rate), flags: 0, payload: clock))
+        let count = 1024
+        var payload = Data()
+        for i in 0..<count { StreamWire.put(UInt16(5_500 + i % 100), into: &payload) }
+        try send(.init(kind: .samples, sequence: 1, stream: 4, boot: 5, index: 0,
+                       timeUS: 1_000_000 + UInt64(count) * 1_000_000 / UInt64(rate),
+                       count: UInt32(count), auxiliary: 0, flags: 0, payload: payload))
+        var ending = Data()
+        StreamWire.put(UInt64(count), into: &ending)
+        ending.append(Data(count: 24))
+        try send(.init(kind: .end, sequence: 2, stream: 4, boot: 5, index: UInt64(count),
+                       timeUS: accounting.lastDataTimeUS, count: 0, auxiliary: 0, flags: 0, payload: ending))
+        let saved = try writer.finish(accounting: accounting, issue: nil)
+        let reopened = try project.openRun(saved.id)
+        precondition(reopened.status == .complete && reopened.segments.first?.savedSamples == UInt64(count))
+        let reader = try StreamRangeReader(store: project, run: reopened).prepared()
+        guard let overview = try WaveformOverview.build(reader) else { throw CocoaError(.fileReadCorruptFile) }
+        let bounds = StreamSelection(lower: 0, upper: overview.duration)
+        let plot = overview.plot(bounds, columns: 480)
+        precondition(plot.stats.minimum == 5_500 && plot.stats.maximum == 5_599)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 570, height: 100), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        try await capture(RunWaveformViewfinder(bounds: bounds, board: reopened.settings.board, plot: plot,
+                                               displayed: bounds, requested: nil, move: { _ in })
+            .frame(width: 570, height: 100), in: window, output: output, name: "Saved Uno 14 Bit Overview")
     }
 
     @MainActor private static func checkHeadlessTransport() async throws {

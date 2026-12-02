@@ -225,8 +225,7 @@ struct RunTimelineEditor: View {
 
     private func chart(_ plot: StudioPlot, in selection: StreamSelection, compact: Bool) -> StreamWaveform {
         var view = StreamWaveform(columns: plot.columns, breaks: plot.breaks, selection: selection,
-                                  height: compact && height == .standard ? 150 : height.points, xAxis: true)
-        view.board = recordingBoard
+                                  height: compact && height == .standard ? 150 : height.points, xAxis: true, board: recordingBoard)
         view.style = bench.waveformStyle
         view.baseline = plot.stats.baseline
         view.baselineSpan = bench.waveformScale.baselineSpan ?? 0
@@ -574,17 +573,7 @@ struct RunTimelineEditor: View {
         let worker = Task.detached(priority: .utility) {
             if let frozen { return try frozen.plot(range, dotPercent: density) }
             guard let reader else { throw StreamFailure.storage("Open the saved recording to view its waveform.") }
-            let span = range.upper - range.lower
-            let rawPossible = span * reader.run.settings.recordedRate
-            if let overview, density == nil ? span > 12 : rawPossible > Double(WaveformDots.rawReadLimit) {
-                var summary = overview.plot(range)
-                if let density { summary.dots = .averages(summary.means, percent: density) }
-                return summary
-            }
-            guard rawPossible <= Double(WaveformDots.rawReadLimit) else {
-                throw StreamFailure.storage("Choose a shorter range while the overview is being prepared.")
-            }
-            return try StreamStudio.plot(reader, selection: range, dotPercent: density)
+            return try StreamStudio.viewerPlot(reader, selection: range, overview: overview, dotPercent: density)
         }
         do {
             let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }

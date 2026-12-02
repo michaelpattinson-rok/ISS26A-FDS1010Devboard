@@ -637,9 +637,38 @@ nonisolated struct StreamProjectStore: Sendable {
         if !active && run.status == .recording {
             run.status = .interrupted
             run.message = "Recording ended before final reconciliation. The committed prefix is available."
-            if !run.segments.isEmpty { run.segments[run.segments.count - 1].unknown = true }
+            if let last = run.segments.indices.last {
+                var segment = run.segments[last]
+                do { try recoverCommittedChunks(run, segment: &segment) }
+                catch is CancellationError { throw CancellationError() }
+                catch { run.message = "A newer checkpoint could not be verified. " + error.localizedDescription }
+                segment.unknown = true
+                run.segments[last] = segment
+            }
         }
         return run
+    }
+
+    private func recoverCommittedChunks(_ run: StreamRun, segment: inout StreamRunSegment) throws {
+        for summary in try chunkSummaries(run) where summary.segment == segment.id && summary.end > segment.accountedSamples {
+            try Task.checkCancellation()
+            guard summary.first >= segment.accountedSamples, summary.end <= run.settings.sampleBoundary / segment.factor else {
+                throw StreamFailure.storage("A recovered chunk overlaps saved samples or exceeds the recording limit.")
+            }
+            try autoreleasepool {
+                _ = try chunk(summary, run: run)
+                let original = try data(summary, run: run)
+                if var quality = segment.manualQuality, quality.samples == segment.savedSamples {
+                    try quality.append(original, averaging: segment.picoAveraging, board: segment.board)
+                    segment.manualQuality = quality
+                } else {
+                    segment.manualQuality = nil
+                }
+                segment.savedSamples += UInt64(summary.readingCount)
+                segment.accountedSamples = summary.end
+            }
+        }
+        segment.knownLoss = segment.accountedSamples - segment.savedSamples
     }
 
     func save(_ run: StreamRun) throws {
@@ -897,10 +926,9 @@ nonisolated final class StreamRunWriter: @unchecked Sendable {
             slices.append(.init(first: frame.index, count: Int(frame.count), byteOffset: data.count,
                                 sequence: frame.sequence, deviceEndUS: frame.timeUS))
             data.append(frame.payload)
-            // Bound the uncommitted interval as well as the byte count for AVG1.
-            // At the raw ceiling 256 frames span just over one second.
+            // Bound the pending interval for slow raw streams as well as averaged streams.
             if data.count == StreamProjectStore.chunkLimit ||
-                (averaging != nil && frame.timeUS >= (slices.first?.deviceEndUS ?? frame.timeUS) + 1_000_000) {
+                frame.timeUS >= (slices.first?.deviceEndUS ?? frame.timeUS) + 1_000_000 {
                 try commit()
             }
         case .gpio:

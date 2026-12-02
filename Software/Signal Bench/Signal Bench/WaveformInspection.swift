@@ -102,7 +102,8 @@ struct DotDensityControl: View {
                 } else {
                     let denominator = dots.eligibleReadings ?? (plot.stats.samples - min(plot.stats.samples, plot.stats.adcErrors))
                     if denominator > 0 {
-                        Text("\(shown.formatted()) original dots · \(denominator.formatted()) valid readings")
+                        Text(shown == denominator ? "All \(shown.formatted()) valid readings shown" :
+                             "\(shown.formatted()) original dots · \(denominator.formatted()) valid readings")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }

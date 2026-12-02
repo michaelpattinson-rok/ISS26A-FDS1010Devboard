@@ -1,6 +1,6 @@
-# Signal Bench 3.8.5
+# Signal Bench
 
-Signal Bench requires Apple silicon and macOS 27.0 or later. The [Xcode project](Signal%20Bench/Signal%20Bench.xcodeproj) builds 3.8.5 (45) with the Signal Bench scheme. Open the [locally signed disk image](Signal%20Bench/Signal%20Bench.dmg) for the same build. `sh Tools/build-app.sh` builds and locally signs the app and its MCP helper. See [Release and Maintenance](Release%20and%20Maintenance.md) for verification and limits.
+Signal Bench requires Apple silicon and macOS 27.0 or later. The [Xcode project](Signal%20Bench/Signal%20Bench.xcodeproj) builds 3.8.9 (50) with the Signal Bench scheme. The bundled [disk image](Signal%20Bench/Signal%20Bench.dmg) contains the same build. `sh Tools/build-app.sh` builds and locally signs the app and its MCP helper. See [Release and Maintenance](Release%20and%20Maintenance.md) for verification and limits.
 
 1. Create or open a named format 3 Project. Select the connected host in **Device**, then **Connect**. Check the [Pico W wiring](../Pico%20W%20to%20Devboard%20E.1%20Wiring.png) or the USB capture section of the [Uno R4 Minima wiring diagram](../Arduino%20UNO%20R4%20Minima%20Devboard%20and%20microSD%20Wiring.png).
 2. For a raw run select **Main**, set the rate and duration, review the storage estimate and start. Use 100,000 samples/s and 1× for the first run. An open ADC input may float and pick up nearby signals.
@@ -8,6 +8,10 @@ Signal Bench requires Apple silicon and macOS 27.0 or later. The [Xcode project]
 4. **Export** defaults to Full Run ZIP. `Main.md` describes the contents. **Original Binary ZIP** saves the received binary without CSV conversion. Linked dark preruns appear under `calibration/` with their complete samples, timing and frozen settings. Use **Jobs** for progress, cancellation and retry.
 
 **Manual** records live data and allows stopping and output release. **Diagnosis** records one declared probe at a time. Remove power before moving probes. **Calibrated Run** uses a matching profile and a passing 1, 5 or 15 minute dark prerun followed by a separate 5, 15, 30, 60 or 120 minute measurement. The Uno requires local timed fixture validation. If the check fails, inspect its report or select **Record Raw Anyway**. Waveform analysis retains the raw readings and reports Pulse Matches. Count rate reporting is disabled.
+
+## Recording recovery
+
+During USB recording, raw chunks checkpoint about once a second of device time or when the chunk fills, whichever comes first. After an unexpected exit, reopen the Project to see the interrupted run. Signal Bench also checks for chunks that were committed just before the last run manifest update and verifies their original bytes and timing before adding them to the recovered count. Time after the last committed sample is unknown.
 
 ## Startup Delay and paused viewing
 
@@ -32,6 +36,8 @@ Saved noise reviews use the exclusions that were approved when they ran. After a
 ## Live waveform and flags
 
 Live View keeps advancing when you pan or zoom. **Jump to Live** clears the offset and **Pause View** freezes the displayed range. In **Display**, choose **Original Dots** to inspect individual readings or use averaged overview dots for wide views. The FPS goal, actual display updates, and skipped preview updates quantify the viewer separately from recording. The sidebar shows Signal Bench CPU, RAM, and Metal waveform time. Flag Manager supports **Previous Flag**, **Next Flag**, and undo for a move or removal. In the live flag editor use **⌘S** to save or **⌘Return** to save and close.
+
+Choose **Dots** at **100% density** and zoom to **five seconds or less** to draw every valid reading with Metal. Live View refreshes that full detail view once per second. In Run Library, zoom or pan to see readings that overlap at a wider scale. Clipping and ADC errors retain their markers.
 
 The Mac writer queue now holds up to 128 frames to absorb brief filesystem stalls. A sustained backlog triggers a controlled Stop and preserves the verified saved prefix. Run Library reports known missing readings separately.
 

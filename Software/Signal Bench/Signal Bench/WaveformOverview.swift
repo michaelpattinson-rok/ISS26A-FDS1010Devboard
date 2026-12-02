@@ -39,6 +39,9 @@ nonisolated struct WaveformOverview: Codable, Sendable {
     static let tileSeconds = 0.1
     static let maxFileBytes = 24 * 1024 * 1024
     static let maxGaps = 65_536
+    private static let maxDuration = StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds
+    private static let maxMinutes = Int(ceil(maxDuration / 60))
+    private static let lastBucket = Int(maxDuration / tileSeconds)
 
     struct Tile: Codable, Sendable {
         let bucket: Int
@@ -93,13 +96,12 @@ nonisolated struct WaveformOverview: Codable, Sendable {
         let bytes = try StreamFiles.read(url, limit: maxFileBytes)
         let value = try StreamFiles.decoder.decode(Self.self, from: bytes)
         let chunks = try reader.prepared().index ?? []
-        let lastBucket = Int((StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds) / tileSeconds)
         guard (1...2).contains(value.version), value.run == reader.run.id, value.sourceChunks == chunks,
               value.sourceHash == (try digest(reader, chunks)),
               value.duration.isFinite, value.duration > 0,
-              value.duration <= StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds,
+              value.duration <= maxDuration,
               value.tiles.count <= lastBucket + 1, value.gaps.count <= maxGaps,
-              value.minutes.count <= 121, value.unknownBoundaries.count <= reader.run.segments.count,
+              value.minutes.count <= maxMinutes, value.unknownBoundaries.count <= reader.run.segments.count,
               value.minutes.enumerated().allSatisfy({ index, minute in
                   index == minute.id && (0...60).contains(minute.seconds) && minute.seconds > 0
                     && (0...61).contains(minute.sampled) && minute.errors <= minute.samples && minute.clipped <= minute.samples
@@ -184,7 +186,7 @@ nonisolated struct WaveformOverview: Codable, Sendable {
         let chunks = reader.index ?? []
         guard reader.run.curveSource == nil, !chunks.isEmpty else { return nil }
         let duration = try reader.duration()
-        guard duration > 0, duration <= StreamWire.maxStoredDuration + StreamWire.stopReserveSeconds else {
+        guard duration > 0, duration <= maxDuration else {
             throw StreamFailure.storage("The overview exceeds the supported recording duration.")
         }
         let expected = chunks.reduce(0) { $0 + UInt64($1.readingCount) }
@@ -332,8 +334,8 @@ nonisolated struct WaveformOverview: Codable, Sendable {
             histogram = [UInt64](repeating: 0, count: Int(board.maxCode) + 1)
         }
         var validCheckpoint: Bool {
-            minute == minutes.count && (0...121).contains(minute) && gaps.count <= WaveformOverview.maxGaps
-                && tiles.count <= 72_601 && histogram.count == Int(board.maxCode) + 1
+            minute == minutes.count && (0...WaveformOverview.maxMinutes).contains(minute) && gaps.count <= WaveformOverview.maxGaps
+                && tiles.count <= WaveformOverview.lastBucket + 1 && histogram.count == Int(board.maxCode) + 1
                 && valid <= count && count <= total && total <= StreamWire.maxSampleBoundary
                 && errors <= count && clipped <= count && (0...61).contains(sampled)
                 && gaps.allSatisfy(\.valid) && minutes.allSatisfy { $0.samples <= total && $0.errors <= $0.samples && $0.clipped <= $0.samples }

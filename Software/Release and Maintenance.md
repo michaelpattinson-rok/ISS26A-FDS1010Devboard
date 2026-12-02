@@ -9,11 +9,31 @@
 | Firmware | [Images, loading and checksums](../Firmware/README.md). Pico W USB 1.10, optional Pico W microSD 1.11, and Uno R4 Minima 1.6.5 for multiple standalone runs. Earlier compatible firmware still works for USB capture. |
 | Data | Format 3 Projects in folders the operator selects. Preserve the entire folder, including project.json, runs, settings, analyses, and any Exports. Open the Project folder to continue work. |
 
-To switch from an older build, stop and save any current run, quit Signal Bench, and open the app from the current disk image. Confirm **3.8.5 (45)** in **About Signal Bench**. Run the checksum from the Devboard E root.
+To switch from an older build, stop and save any current run, quit Signal Bench, and open the app from the current disk image. Confirm **3.8.9 (50)** in **About Signal Bench**. Run the checksum from the Devboard E root.
 
 ```sh
 (cd 'Software/Signal Bench' && shasum -a 256 -c SHA256SUMS.txt)
 ```
+
+## Signal Bench 3.8.9 build 50
+
+Slow raw USB streams now checkpoint on the same device time schedule as averaged recordings. When an interrupted run reopens, Signal Bench verifies any committed chunks beyond the last manifest checkpoint and reconciles the saved sample count and known gaps. Recovery leaves the original files intact until you explicitly save or continue the run.
+
+## Signal Bench 3.8.8 build 49
+
+Long saved waveform ranges ask for an overview when there is no saved index. Short ranges still show original readings. Saved overviews and resumable scan state now accept the minute and tile counts for supported card recordings up to 24 hours, subject to the existing 24 MiB overview file limit.
+
+## Signal Bench 3.8.7 build 48
+
+Dots at 100% density use every valid reading in views of up to five seconds. Metal draws one point per valid reading into the waveform image. Live exact dots refresh at one frame per second and stay separate from the recording rate.
+
+## Signal Bench 3.8.6 build 47
+
+New app sessions select UNO R4 Minima and prefer a matching USB port. Select Pico W from Device when using that board.
+
+## Signal Bench 3.8.6 build 46
+
+Saved waveform views use the acquisition board recorded in each run. The Uno overview previously used the Pico ADC range and could crash after saving or opening a run when all visible readings exceeded 4,095. The recording format is compatible with earlier Projects. The bundled image includes this fix.
 
 ## Signal Bench 3.8.5 build 45
 

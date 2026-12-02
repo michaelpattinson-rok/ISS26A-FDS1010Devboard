@@ -108,6 +108,11 @@ struct LiveWaveformPane: View {
 
     private var configuredRate: Double { paused?.raw.rate ?? bench.preview.configuredRate ?? Double(bench.sampleRate) }
     private var canUseMetal: Bool { !metalFailed && WaveformMetal.shared != nil }
+    private var exactLiveDots: Bool {
+        let range = visibleRange(end: currentEnd, rate: configuredRate)
+        return paused == nil && canUseMetal &&
+            WaveformDots.isExactWindow(range.upper - range.lower, density: request.density)
+    }
     private var currentEnd: Double { paused?.raw.bounds.upper ?? bench.preview.waveformBoundary ?? bench.preview.manualTimeUpper ?? 0 }
     private var bounds: StreamSelection { .init(lower: 0, upper: currentEnd) }
     private var validCustom: Bool { Int(customText).map { (1...7_200_000).contains($0) } == true }
@@ -163,7 +168,7 @@ struct LiveWaveformPane: View {
                 readings(display)
                 chart(display)
                     .onChange(of: display.id, initial: true) { _, _ in
-                        if display.plot.dots?.values.isEmpty != false || !canUseMetal || paused != nil {
+                        if display.plot.dots?.values.isEmpty != false || !canUseMetal {
                             notePresentation(ProcessInfo.processInfo.systemUptime)
                         }
                     }
@@ -254,7 +259,11 @@ struct LiveWaveformPane: View {
                         Picker("Height", selection: $height) {
                             ForEach(WaveformHeight.allCases) { Text($0.rawValue).tag($0) }
                         }.fixedSize()
-                        WaveformFPSControl(fps: $bench.liveFPS)
+                        if exactLiveDots {
+                            LabeledContent("FPS Goal", value: "1").fixedSize()
+                        } else {
+                            WaveformFPSControl(fps: $bench.liveFPS)
+                        }
                         LabeledContent("Actual FPS", value: actualFPS.map {
                             $0.formatted(.number.precision(.fractionLength(1)))
                         } ?? "…").fixedSize()
@@ -267,10 +276,9 @@ struct LiveWaveformPane: View {
                     }
                     if bench.waveformStyle == .points {
                         Toggle("Original Dots", isOn: $originalLiveDots)
-                            .help("Use original dots in wider live windows. Paused views can show original dots at close zoom.")
+                            .help("Use original dots in wider live windows. At 100% density, windows up to five seconds use every valid reading and refresh once per second.")
                         DotDensityControl(percent: $bench.dotDensity, plot: display?.plot,
-                                          rendererLimited: !canUseMetal || (paused == nil
-                                            ? presentedDotFrame != display?.plot.dots?.id : !metalPresented))
+                                          rendererLimited: !canUseMetal || presentedDotFrame != display?.plot.dots?.id)
                     }
                 }.padding(14)
             }
@@ -319,8 +327,7 @@ struct LiveWaveformPane: View {
     private func chart(_ display: Display) -> StreamWaveform {
         let plot = display.plot
         var chart = StreamWaveform(columns: plot.columns, breaks: plot.breaks, selection: display.range,
-                                   height: height.points, xAxis: true)
-        chart.board = bench.board
+                                   height: height.points, xAxis: true, board: bench.board)
         chart.baseline = plot.stats.baseline
         chart.baselineSpan = bench.waveformScale.baselineSpan ?? 0
         chart.fullScale = bench.waveformScale == .full
@@ -335,7 +342,7 @@ struct LiveWaveformPane: View {
         chart.style = bench.waveformStyle
         chart.allowMetal = canUseMetal
         chart.directLiveMetal = paused == nil
-        chart.onLivePresentation = { id, timestamp in
+        chart.onDotPresentation = { id, timestamp in
             presentedDotFrame = id
             notePresentation(timestamp)
         }
@@ -430,8 +437,9 @@ struct LiveWaveformPane: View {
             if range.valid, request != lastRequest || requestedRange != renderedRange || boundary != renderedBoundary {
                 let width = range.upper - range.lower
                 let possible = width * rate
-                let wantsRaw = width <= 0.25 || (request.density != nil && (frozen != nil || request.originalLiveDots)
-                                                && possible <= Double(WaveformDots.rawReadLimit))
+                let exact = WaveformDots.isExactWindow(width, density: request.density)
+                let wantsRaw = exact || width <= 0.25 || (request.density != nil && (frozen != nil || request.originalLiveDots)
+                                                         && possible <= Double(WaveformDots.rawReadLimit))
                 var capture = frozen
                 if capture == nil, wantsRaw, request.delay + width <= LiveFlagHistory.seconds {
                     let instant = DispatchTime.now().uptimeNanoseconds
@@ -447,8 +455,10 @@ struct LiveWaveformPane: View {
                 guard !Task.isCancelled else { return }
                 do {
                     let result: StudioPlot
-                    if let frozen, range.lower < frozen.raw.bounds.lower - 1e-9,
-                       wantsRaw, range.upper <= frozen.raw.bounds.lower + 1e-9,
+                    let beforeFrozen = frozen.map { range.upper <= $0.raw.bounds.lower + 1e-9 } ?? false
+                    let outOfLiveHistory = frozen == nil && capture == nil && exact &&
+                        request.delay + width > LiveFlagHistory.seconds
+                    if wantsRaw, beforeFrozen || outOfLiveHistory,
                        let saved = try await bench.readRecordingWaveform(range, density: request.density, limit: request.dotLimit) {
                         result = saved
                     } else {
@@ -473,7 +483,8 @@ struct LiveWaveformPane: View {
                     if !Task.isCancelled { issue = error.localizedDescription }
                 }
             }
-            let fps = frozen == nil ? request.fps : min(10, request.fps)
+            let exact = WaveformDots.isExactWindow(range.upper - range.lower, density: request.density)
+            let fps = frozen == nil ? (exact && canUseMetal ? 1 : request.fps) : min(10, request.fps)
             let interval = Duration.nanoseconds(1_000_000_000 / max(1, fps))
             let spent = clock.now - started
             let behind = frozen == nil && spent > interval

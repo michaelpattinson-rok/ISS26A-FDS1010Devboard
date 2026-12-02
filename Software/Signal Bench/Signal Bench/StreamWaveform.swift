@@ -56,6 +56,7 @@ struct StreamWaveform: View {
     let selection: StreamSelection
     let height: CGFloat
     let xAxis: Bool
+    let board: AcquisitionBoard
     var flagTimes: [Double] = []
     var pendingFlagTimes: [Double] = []
     var maskedTimes: [StreamSelection] = []
@@ -68,7 +69,6 @@ struct StreamWaveform: View {
     var gaps: [StreamSelection] = []
     var samples: [WaveformSample] = []
     var style: WaveformStyle = .envelope
-    var board: AcquisitionBoard = .picoW
     var fullScale = false
     var cursorTimes: [Double] = []
     var picked: ((Double, Double) -> Void)? = nil
@@ -83,7 +83,7 @@ struct StreamWaveform: View {
     var means: [Double?] = []
     var allowMetal = true
     var directLiveMetal = false
-    var onLivePresentation: ((UUID, Double) -> Void)?
+    var onDotPresentation: ((UUID, Double) -> Void)?
     var metalFailed: Binding<Bool>? = nil
     var metalPresentation: Binding<Bool>? = nil
     var analogTrace: [(time: Double, value: Double?)]? = nil
@@ -106,7 +106,8 @@ struct StreamWaveform: View {
         for sample in samples where !sample.invalid { low = min(low, sample.code); high = max(high, sample.code) }
         guard low <= high else { return 0...Double(board.maxCode) }
         let pad = max(3, Double(high - low) * 0.08)
-        return max(0, Double(low) - pad)...min(Double(board.maxCode), Double(high) + pad)
+        let ceiling = Double(max(board.maxCode, high))
+        return max(0, Double(low) - pad)...min(ceiling, Double(high) + pad)
     }
 
     private func fraction(_ x: Double, width: Double) -> Double {
@@ -142,13 +143,13 @@ struct StreamWaveform: View {
             if let metal, let dots {
                 GeometryReader { geometry in
                     Group {
-                        if directLiveMetal {
+                        if directLiveMetal && !dots.isExact(in: selection.upper - selection.lower) {
                             LiveMetalWaveform(renderer: metal, dots: dots, range: yRange,
                                               onPresented: { id, range, timestamp in
                                                   presentedDotID = id
                                                   presentedDotRange = range
                                                   setMetalPresented(true)
-                                                  onLivePresentation?(id, timestamp)
+                                                  onDotPresentation?(id, timestamp)
                                               },
                                               onFailure: { metalUnavailable() })
                                 .opacity(presentedDotID == dots.id && presentedDotRange == yRange ? 1 : 0.001)
@@ -159,6 +160,7 @@ struct StreamWaveform: View {
                                                    presentedDotID = id
                                                    presentedDotRange = range
                                                    setMetalPresented(true)
+                                                   onDotPresentation?(id, ProcessInfo.processInfo.systemUptime)
                                                }, onFailure: { metalUnavailable() })
                         }
                     }
@@ -311,7 +313,8 @@ struct StreamWaveform: View {
         }
         if style == .points, let dots {
             let shown = min(dots.values.count, WaveformDots.canvasLimit)
-            if (!metalPresented || presentedDotID != dots.id || presentedDotRange != yRange), shown > 0 {
+            let waitingForExact = dots.isExact(in: selection.upper - selection.lower) && metal != nil
+            if !waitingForExact, (!metalPresented || presentedDotID != dots.id || presentedDotRange != yRange), shown > 0 {
                 let radius = shown > 4_000 ? 0.65 : 1.35
                 for offset in 0..<shown {
                     let point = dots.values[offset * dots.values.count / shown]

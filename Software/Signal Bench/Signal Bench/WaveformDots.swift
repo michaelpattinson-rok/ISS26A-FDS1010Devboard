@@ -6,11 +6,22 @@ nonisolated struct WaveformDots: Sendable {
     static let canvasLimit = 12_000
     static let rawReadLimit = 15_000_000
 
+    static let exactWindowSeconds = 5.0
+
+    static func isExactWindow(_ seconds: Double, density: Double?) -> Bool {
+        seconds > 0 && seconds <= exactWindowSeconds + 1e-9 && (density ?? 0) >= 100
+    }
+
     let id = UUID()
-    // X is relative to the viewport. Y is the original 12-bit ADC code.
+    // X is relative to the viewport. Y is the reading in ADC codes.
     let values: [SIMD2<Float>]
     var averaged = false
     var eligibleReadings: UInt64? = nil
+
+    func isExact(in seconds: Double) -> Bool {
+        !averaged && !values.isEmpty && eligibleReadings == UInt64(values.count) &&
+            Self.isExactWindow(seconds, density: 100)
+    }
 
     static func averages(_ means: [Double?], percent: Double) -> Self {
         let selection = WaveformDotSelection(percent: percent, limit: means.count, possible: means.count)

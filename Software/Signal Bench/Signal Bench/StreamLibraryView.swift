@@ -1401,7 +1401,7 @@ struct StreamStudioView: View {
             let bounds = StreamSelection(lower: 0, upper: duration)
             let fullPlot = overviewPlot ?? (plottedRange == bounds ? plot : nil)
             let requested = plotLoading && (plot == nil || requestedRange != plottedRange) ? requestedRange : nil
-            RunWaveformViewfinder(bounds: bounds, plot: fullPlot, displayed: plot == nil ? nil : plottedRange,
+            RunWaveformViewfinder(bounds: bounds, board: reader.run.settings.board, plot: fullPlot, displayed: plot == nil ? nil : plottedRange,
                                   requested: requested, move: { time in
                 let range = requested ?? (plot == nil ? selectedRange : plottedRange)
                 jump(time, width: range.upper - range.lower)
@@ -1450,8 +1450,7 @@ struct StreamStudioView: View {
 
     private func savedWaveform(_ plot: StudioPlot) -> StreamWaveform {
         var chart = StreamWaveform(columns: plot.columns, breaks: plot.breaks, selection: plottedRange,
-                                   height: waveformHeight.points, xAxis: true)
-        chart.board = reader.run.settings.board
+                                   height: waveformHeight.points, xAxis: true, board: reader.run.settings.board)
         chart.flagTimes = flagTimes
         chart.maskedTimes = maskedTimes
         chart.baseline = plot.stats.baseline
@@ -1734,16 +1733,7 @@ struct StreamStudioView: View {
             if plot != nil { try? await Task.sleep(for: .nanoseconds(cadence)) }
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) {
-                let span = range.upper - range.lower
-                let wide = span * reader.run.settings.recordedRate > Double(WaveformDots.rawReadLimit)
-                if span > 12 && (density == nil || wide), let overview {
-                    var plot = overview.plot(range)
-                    if let density { plot.dots = .averages(plot.means, percent: density) }
-                    return plot
-                }
-                var plot = try StreamStudio.plot(reader, selection: range, dotPercent: wide ? nil : density)
-                if wide, let density { plot.dots = .averages(plot.means, percent: density) }
-                return plot
+                try StreamStudio.viewerPlot(reader, selection: range, overview: overview, dotPercent: density)
             }
             do {
                 let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
@@ -1769,6 +1759,7 @@ struct StreamStudioView: View {
 
 struct RunWaveformViewfinder: View {
     let bounds: StreamSelection
+    let board: AcquisitionBoard
     let plot: StudioPlot?
     let displayed: StreamSelection?
     let requested: StreamSelection?
@@ -1790,7 +1781,7 @@ struct RunWaveformViewfinder: View {
             }
             .font(.caption)
             StreamWaveform(columns: plot?.columns ?? [], breaks: plot?.breaks ?? [], selection: bounds,
-                           height: 44, xAxis: false, faults: plot?.faults ?? [], rails: plot?.rails ?? [],
+                           height: 44, xAxis: false, board: board, faults: plot?.faults ?? [], rails: plot?.rails ?? [],
                            gaps: plot?.gaps ?? [], navigate: navigate, viewport: displayed,
                            pendingViewport: requested, moveViewport: move)
                 .help("Click or drag to move the visible range. Pinch or Option scroll to zoom.")

@@ -20,6 +20,7 @@ enum StudioRangeChecks {
         let root = URL(fileURLWithPath: arguments[1])
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let project = try StreamProjectStore.create(named: "Range review validation", in: root)
+        try checkAutosaveRecovery(project)
         let rawA = try synthetic(project, stream: 12, rate: 100_000, count: 680_000, split: 2048)
         let rawB = try synthetic(project, stream: 13, rate: 100_000, count: 680_000, split: 887)
         let hashes = try rawHashes(rawA)
@@ -28,6 +29,16 @@ enum StudioRangeChecks {
         settings.height = 24
         settings.reviewHeight = 150
         let whole = StreamSelection(lower: 0, upper: try rawA.duration())
+        let longRange = StreamSelection(lower: 0, upper: 1800)
+        do {
+            _ = try StreamStudio.viewerPlot(rawA, selection: longRange, overview: nil, dotPercent: 100)
+            throw RangeCheckFailure(message: "A long waveform range scanned raw data without an overview")
+        } catch StreamFailure.storage(let reason) {
+            try check(reason.contains("render the waveform overview"), "A long range offers the overview action")
+        }
+        let full = try StreamStudio.viewerPlot(rawA, selection: .init(lower: 0, upper: 5),
+                                               overview: nil, dotPercent: 100)
+        try check(full.dots?.isExact(in: 5) == true, "Short waveform ranges retain every valid reading")
         let config = try StudioRangeReview.config(rawA, selection: whole, settings: settings)
         let first = try StudioRangeReview.analyze(rawA, config: config)
         let second = try StudioRangeReview.analyze(rawB, config: StudioRangeReview.config(rawB, selection: whole, settings: settings))
@@ -373,6 +384,41 @@ enum StudioRangeChecks {
         try check(spectra.count == 2 && spectra[0].sampleRate != spectra[1].sampleRate &&
                   spectra.allSatisfy { $0.windows > 0 && Set($0.ranges.map(\.segment)).count == 1 },
                   "Separate configured and fallback rate spectra")
+    }
+
+    static func checkAutosaveRecovery(_ project: StreamProjectStore) throws {
+        struct InterruptedCheckpoint: Error {}
+        let rate = 10_000
+        let run = try project.makeRun(name: "Autosave recovery", description: "Interrupted checkpoint fixture",
+                                      settings: .init(mode: .manual, nominalRate: rate, duration: 10))
+        let body = Data(repeating: 0x01, count: 2048)
+        do {
+            var feed = try Feed(project, run: run, stream: 11, rate: rate, start: 1_000_000)
+            for i in 0..<11 { try feed.append(body, at: UInt64(i * 1024)) }
+            let checkpoint = try project.openRun(run.id, active: true)
+            try check(checkpoint.segments.first?.savedSamples == 11_264,
+                      "Slow raw streams autosave before filling a chunk")
+            try feed.append(body, at: 11_264)
+            feed.writer.testAfterIndexPublication = { throw InterruptedCheckpoint() }
+            do {
+                try feed.writer.commit()
+                throw RangeCheckFailure(message: "Simulated interruption did not fire")
+            } catch is InterruptedCheckpoint {}
+        }
+        let recovered = try StreamProjectStore(opening: project.folder).openRun(run.id)
+        try check(recovered.status == .interrupted && recovered.segments.first?.unknown == true &&
+                  recovered.segments.first?.accountedSamples == 12_288 && recovered.segments.first?.savedSamples == 12_288 &&
+                  recovered.segments.first?.manualQuality?.samples == 12_288,
+                  "Reopen restores a committed chunk whose manifest update was interrupted")
+        let indexed = try project.chunkSummaries(recovered)
+        try check(indexed.count == 2 && indexed.map(\.readingCount) == [11_264, 1024],
+                  "Recovery does not duplicate recorded data")
+        let raw = try project.data(indexed[1], run: recovered)
+        try check(raw == body, "Recovered original samples match the input")
+        let original = try project.openRun(run.id, active: true)
+        try check(original.status == .recording && original.segments.first?.savedSamples == 11_264,
+                  "Opening the recovery view leaves the original manifest intact")
+        print("PASS timed raw autosave and verified crash recovery between chunk and manifest commits")
     }
 
     static func rawHashes(_ reader: StreamRangeReader) throws -> [String] {

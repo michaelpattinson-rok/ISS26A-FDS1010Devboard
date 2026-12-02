@@ -95,9 +95,9 @@ final class StreamingBench: ObservableObject {
     private var timelineHasChanges = false
     private(set) var mode = RecordingMode.main
     @Published private(set) var boardHints: [String: AcquisitionBoard] = [:]
-    @Published var ports = StreamRecorder.ports()
-    @Published var port = StreamRecorder.ports().first ?? ""
-    @Published private(set) var board: AcquisitionBoard = .picoW
+    @Published var ports: [String] = []
+    @Published var port = ""
+    @Published private(set) var board: AcquisitionBoard = .unoR4
     @Published var firmware = ""
     @Published private(set) var customRates = false
     @Published private(set) var deviceAveragingAvailable = false
@@ -317,6 +317,8 @@ final class StreamingBench: ObservableObject {
         }
     }()
     private var previewConsumer: Task<Void, Never>?
+
+    init() { refreshPorts() }
 
     deinit { previewConsumer?.cancel(); libraryLoad?.cancel(); quitTimeout?.cancel(); qualityWorker?.cancel(); jobControl?.cancel() }
 

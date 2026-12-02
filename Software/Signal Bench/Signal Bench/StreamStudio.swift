@@ -311,6 +311,21 @@ nonisolated final class StreamOutput: @unchecked Sendable {
 }
 
 nonisolated enum StreamStudio {
+    static func viewerPlot(_ reader: StreamRangeReader, selection: StreamSelection,
+                           overview: WaveformOverview?, dotPercent: Double?) throws -> StudioPlot {
+        let span = selection.upper - selection.lower
+        let wide = span * reader.run.settings.recordedRate > Double(WaveformDots.rawReadLimit)
+        if let overview, wide || (dotPercent == nil && span > 12) {
+            var plot = overview.plot(selection)
+            if let dotPercent { plot.dots = .averages(plot.means, percent: dotPercent) }
+            return plot
+        }
+        guard !wide else {
+            throw StreamFailure.storage("Zoom in or render the waveform overview to view this range.")
+        }
+        return try plot(reader, selection: selection, dotPercent: dotPercent)
+    }
+
     static func plot(_ reader: StreamRangeReader, selection: StreamSelection, columns count: Int = 960,
                      dotPercent: Double? = nil, dotLimit: Int = WaveformDots.savedLimit) throws -> StudioPlot {
         try reduceWaveform(selection, rate: reader.run.settings.recordedRate, columns: count,

@@ -26,7 +26,7 @@ struct StudioSampleInspector: View {
                 if result.sample.invalid { Label("ADC error", systemImage: "exclamationmark.circle") }
                 else if result.sample.clipped { Label("Clipped sample", systemImage: "exclamationmark.circle") }
                 StreamWaveform(columns: result.plot.columns, breaks: result.plot.breaks, selection: result.selection,
-                               height: 210, xAxis: true, faults: result.plot.faults, rails: result.plot.rails,
+                               height: 210, xAxis: true, board: reader.run.settings.board, faults: result.plot.faults, rails: result.plot.rails,
                                gaps: result.plot.gaps, samples: result.plot.samples, style: .trace,
                                cursorTimes: [result.sample.time])
             } else if let failure {
