@@ -1,0 +1,72 @@
+[
+  {
+    "id": "2BEE290C-8821-438C-8D19-443CDCA0191F",
+    "name": "Huh? Cesium and foil",
+    "created": "2026-12-01T23:08:12Z",
+    "localStart": "2026-12-01T15:08:12-08:00",
+    "status": "complete",
+    "nominalRate": 100000,
+    "saved": 13083360,
+    "knownMissing": 0
+  },
+  {
+    "id": "92E9A3CA-0D3B-4C3B-A2D7-4968B20B8A63",
+    "name": "Main recording 1796166904",
+    "created": "2026-12-01T23:15:04Z",
+    "localStart": "2026-12-01T15:15:04-08:00",
+    "status": "interrupted",
+    "nominalRate": 250000,
+    "saved": 13974832,
+    "knownMissing": 0
+  },
+  {
+    "id": "7D31DAD1-C66C-4EC9-92D6-3CEB461C5C4C",
+    "name": "ITSWORKING - 1, grounded and all the other stuff removed",
+    "created": "2026-12-01T23:17:15Z",
+    "localStart": "2026-12-01T15:17:15-08:00",
+    "status": "complete",
+    "nominalRate": 100000,
+    "saved": 16590560,
+    "knownMissing": 0
+  },
+  {
+    "id": "86B463E6-0B69-4352-83AD-2209D25B3C08",
+    "name": "Main With Cesium Run",
+    "created": "2026-12-01T23:20:35Z",
+    "localStart": "2026-12-01T15:20:35-08:00",
+    "status": "complete",
+    "nominalRate": 100000,
+    "saved": 180005600,
+    "knownMissing": 0
+  },
+  {
+    "id": "908F07C0-B3EF-4972-9985-ED094515AF58",
+    "name": "Main recording 1796187123",
+    "created": "2026-12-02T04:52:03Z",
+    "localStart": "2026-12-01T20:52:03-08:00",
+    "status": "complete",
+    "nominalRate": 100000,
+    "saved": 2274016,
+    "knownMissing": 0
+  },
+  {
+    "id": "4EA51DDC-A8C2-4419-87DD-3013982704E6",
+    "name": "No Cesium Good",
+    "created": "2026-12-02T04:52:43Z",
+    "localStart": "2026-12-01T20:52:43-08:00",
+    "status": "complete",
+    "nominalRate": 100000,
+    "saved": 180004576,
+    "knownMissing": 0
+  },
+  {
+    "id": "D6905D64-2F5F-4F5F-8C62-335533A27019",
+    "name": "30min Noise Gathering",
+    "created": "2026-12-02T05:32:18Z",
+    "localStart": "2026-12-01T21:32:18-08:00",
+    "status": "complete",
+    "nominalRate": 250000,
+    "saved": 450006320,
+    "knownMissing": 0
+  }
+]
