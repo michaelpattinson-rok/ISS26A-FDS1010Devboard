@@ -1,5 +1,11 @@
 # Arduino UNO R4 Minima recordings
 
+## December 1 recordings
+
+[December 1, 2026](2026-12-01/) contains five further runs from the Main Project, including the newer cesium recording. The earlier archive is documented below.
+
+## Original UnoDataCollection archive
+
 This archive contains the complete `UnoDataCollection` Signal Bench Project with seven Uno R4 Minima runs, including the verified saved prefixes of interrupted runs. It includes the original ADC readings, per-frame timing, Project and run manifests, calibration data, annotations, quality reports and other files present in the Project. The Pico Project is separate. Finder cache files and transient writer locks were omitted.
 
 | Run | Status | Configured samples/s | Saved readings | Known missing readings |
